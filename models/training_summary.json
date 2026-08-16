@@ -1,0 +1,14 @@
+{
+  "dataset_file": "C:\\Users\\maury\\careerCompass\\data\\kaggle_resume_dataset.csv",
+  "total_samples": 12,
+  "categories": [
+    "Data Science",
+    "Data Engineering",
+    "Software Development Engineer",
+    "Full Stack Developer",
+    "AI/ML Engineer",
+    "DevOps Engineer"
+  ],
+  "accuracy": 100.0,
+  "features_count": 445
+}

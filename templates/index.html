@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Career Compass — AI Resume Analyzer & Guidance</title>
+    <!-- Google Fonts & FontAwesome -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+
+    <!-- Header Navbar -->
+    <nav class="navbar">
+        <div class="brand-logo">
+            <i class="fa-solid fa-compass"></i>
+            <span>CAREER COMPASS</span>
+        </div>
+        <div class="academic-badge">
+            <i class="fa-solid fa-graduation-cap"></i>
+            <span>B.Tech CSE (Data Science) 2026 | G. L. Bajaj Institute</span>
+        </div>
+    </nav>
+
+    <!-- Main Content Container -->
+    <div class="container">
+        
+        <!-- Hero Section -->
+        <header class="hero-section">
+            <h1 class="hero-title">AI-Powered Career Guidance & <span>Resume Analyzer</span></h1>
+            <p class="hero-subtitle">
+                Automated ATS scoring, machine learning role classification, skill gap detection, and personalized learning roadmaps for engineering graduates.
+            </p>
+        </header>
+
+        <!-- Form Ingestion Card -->
+        <div class="glass-card">
+            <form id="analyzeForm" enctype="multipart/form-data">
+                <div class="form-grid">
+                    
+                    <div class="form-group">
+                        <label class="form-label"><i class="fa-solid fa-user"></i> Candidate Name</label>
+                        <input type="text" id="userName" name="user_name" class="form-input" placeholder="e.g. Shikhar Maurya" required>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label"><i class="fa-solid fa-bullseye"></i> Target Career Goal</label>
+                        <select id="targetRole" name="target_role" class="form-select" required>
+                            <option value="Data Engineer" selected>Data Engineer</option>
+                            <option value="Software Development Engineer (SDE)">Software Development Engineer (SDE)</option>
+                            <option value="Full Stack Developer">Full Stack Developer</option>
+                            <option value="Data Scientist">Data Scientist</option>
+                            <option value="AI/ML Engineer">AI/ML Engineer</option>
+                            <option value="DevOps Engineer">DevOps Engineer</option>
+                        </select>
+                    </div>
+
+                </div>
+
+                <div class="form-group" style="margin-top: 1.2rem;">
+                    <label class="form-label"><i class="fa-solid fa-file-arrow-up"></i> Upload Resume (PDF / DOCX)</label>
+                    <div class="dropzone" id="dropzone">
+                        <i class="fa-solid fa-cloud-arrow-up dropzone-icon"></i>
+                        <div class="dropzone-text" id="dropzoneText">Drag & drop your resume file here or click to browse</div>
+                        <div class="dropzone-sub">Supports PDF, DOCX, or TXT (Max 10MB)</div>
+                        <input type="file" id="resumeFile" name="resume_file" accept=".pdf,.docx,.txt" style="display: none;">
+                    </div>
+                </div>
+
+                <div class="form-group" style="margin-top: 1.2rem;">
+                    <label class="form-label"><i class="fa-solid fa-align-left"></i> Or Paste Resume Text (Optional)</label>
+                    <textarea id="resumeText" name="resume_text" class="form-textarea" rows="3" placeholder="Paste resume text if you don't have a PDF file handy..."></textarea>
+                </div>
+
+                <button type="submit" class="btn-primary" style="margin-top: 1.5rem;" id="submitBtn">
+                    <i class="fa-solid fa-wand-magic-sparkles"></i> Run ML Model & AI Resume Audit
+                </button>
+            </form>
+        </div>
+
+        <!-- Dynamic Results Dashboard -->
+        <div id="dashboard" class="dashboard-hidden">
+            
+            <!-- Dashboard Title Banner -->
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+                <div>
+                    <h2 style="font-size: 1.8rem; font-weight: 800;" id="resCandidateName">Candidate Evaluation</h2>
+                    <p style="color: var(--text-muted); font-size: 0.95rem;" id="resRoleTitle">Target Role: Data Engineer</p>
+                </div>
+                <button class="btn-primary" style="width: auto; padding: 8px 18px; font-size: 0.9rem;" onclick="window.print()">
+                    <i class="fa-solid fa-print"></i> Export Report
+                </button>
+            </div>
+
+            <!-- ML Predicted Category Banner -->
+            <div id="mlPredictionBanner" class="glass-card" style="padding: 1rem 1.5rem; margin-bottom: 1.5rem; border-color: rgba(0, 242, 254, 0.4); background: rgba(0, 242, 254, 0.05); display: flex; align-items: center; justify-content: space-between;">
+                <div style="display: flex; align-items: center; gap: 12px;">
+                    <i class="fa-solid fa-brain-circuit" style="font-size: 1.8rem; color: var(--primary-cyan);"></i>
+                    <div>
+                        <div style="font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; color: var(--primary-cyan); font-weight: 700;">Trained ML Classifier Inference</div>
+                        <div style="font-size: 1.1rem; font-weight: 700;" id="mlPredictedRoleText">Predicted Category: Data Engineer</div>
+                    </div>
+                </div>
+                <div style="text-align: right;">
+                    <div style="font-size: 1.4rem; font-weight: 800; color: var(--primary-cyan);" id="mlConfidenceText">94.2%</div>
+                    <div style="font-size: 0.78rem; color: var(--text-muted);">Model Confidence</div>
+                </div>
+            </div>
+
+            <!-- Overview Gauges & Scorecard -->
+            <div class="score-overview-grid">
+                
+                <!-- ATS Score Gauge -->
+                <div class="glass-card score-card">
+                    <div class="score-label"><i class="fa-solid fa-chart-pie"></i> ATS Match Score</div>
+                    <div class="gauge-container">
+                        <svg class="gauge-svg" width="150" height="150" viewBox="0 0 150 150">
+                            <circle class="gauge-bg" cx="75" cy="75" r="60"/>
+                            <circle class="gauge-value" id="atsGauge" cx="75" cy="75" r="60"/>
+                        </svg>
+                        <div class="gauge-text" id="atsScoreValue">0%</div>
+                    </div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">Format & Keyword Density Alignment</div>
+                </div>
+
+                <!-- Readiness Score Gauge -->
+                <div class="glass-card score-card">
+                    <div class="score-label"><i class="fa-solid fa-shield-halved"></i> Career Readiness</div>
+                    <div class="gauge-container">
+                        <svg class="gauge-svg" width="150" height="150" viewBox="0 0 150 150">
+                            <circle class="gauge-bg" cx="75" cy="75" r="60"/>
+                            <circle class="gauge-value" id="readinessGauge" cx="75" cy="75" r="60" style="stroke: var(--accent-purple);"/>
+                        </svg>
+                        <div class="gauge-text" id="readinessScoreValue">0%</div>
+                    </div>
+                    <div style="font-size: 0.82rem; color: var(--text-muted);">Aggregate Technical & Impact Metric Rating</div>
+                </div>
+
+                <!-- Scorecard Breakdown Bars -->
+                <div class="glass-card">
+                    <h3 style="font-size: 1.1rem; font-weight: 700; margin-bottom: 1rem;">
+                        <i class="fa-solid fa-list-check" style="color: var(--primary-cyan);"></i> Scorecard Breakdown
+                    </h3>
+                    
+                    <div class="scorecard-bar-item">
+                        <div class="scorecard-header">
+                            <span>Technical Skill Coverage</span>
+                            <span id="scoreTechVal">0%</span>
+                        </div>
+                        <div class="progress-track"><div class="progress-fill" id="barTech"></div></div>
+                    </div>
+
+                    <div class="scorecard-bar-item">
+                        <div class="scorecard-header">
+                            <span>ATS Readability & Structure</span>
+                            <span id="scoreReadVal">0%</span>
+                        </div>
+                        <div class="progress-track"><div class="progress-fill" id="barRead"></div></div>
+                    </div>
+
+                    <div class="scorecard-bar-item">
+                        <div class="scorecard-header">
+                            <span>Action Verbs & Impact Metrics</span>
+                            <span id="scoreImpactVal">0%</span>
+                        </div>
+                        <div class="progress-track"><div class="progress-fill" id="barImpact"></div></div>
+                    </div>
+
+                    <div class="scorecard-bar-item">
+                        <div class="scorecard-header">
+                            <span>Document Structure</span>
+                            <span id="scoreStructVal">0%</span>
+                        </div>
+                        <div class="progress-track"><div class="progress-fill" id="barStruct"></div></div>
+                    </div>
+
+                </div>
+
+            </div>
+
+            <!-- Skill Gap Analysis Section -->
+            <div class="glass-card">
+                <h3 style="font-size: 1.3rem; font-weight: 700; margin-bottom: 1rem;">
+                    <i class="fa-solid fa-layer-group" style="color: var(--primary-cyan);"></i> Skill Gap Detector
+                </h3>
+                <div class="form-grid">
+                    
+                    <div>
+                        <h4 style="font-size: 0.95rem; font-weight: 600; color: var(--success-green); margin-bottom: 6px;">
+                            <i class="fa-solid fa-circle-check"></i> Acquired Core Competencies
+                        </h4>
+                        <div class="skills-container" id="acquiredCoreSkills">
+                            <!-- Injected via JS -->
+                        </div>
+                    </div>
+
+                    <div>
+                        <h4 style="font-size: 0.95rem; font-weight: 600; color: var(--danger-red); margin-bottom: 6px;">
+                            <i class="fa-solid fa-triangle-exclamation"></i> Missing Required Core Skills
+                        </h4>
+                        <div class="skills-container" id="missingCoreSkills">
+                            <!-- Injected via JS -->
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+
+            <!-- Resume Enhancer & Keyword Booster -->
+            <div class="form-grid">
+                
+                <div class="glass-card">
+                    <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">
+                        <i class="fa-solid fa-wand-magic" style="color: var(--primary-cyan);"></i> Resume Enhancer Tips
+                    </h3>
+                    <ul id="enhancementsList" style="list-style-type: none; padding-left: 0;">
+                        <!-- Injected via JS -->
+                    </ul>
+                </div>
+
+                <div class="glass-card">
+                    <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">
+                        <i class="fa-solid fa-key" style="color: var(--warning-amber);"></i> Job Keyword Booster
+                    </h3>
+                    <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 10px;">
+                        Add these high-value resume-ready keywords to your experience bullet points:
+                    </p>
+                    <div class="skills-container" id="boostKeywordsContainer">
+                        <!-- Injected via JS -->
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- Personalized Learning Roadmap -->
+            <div class="glass-card">
+                <h3 style="font-size: 1.3rem; font-weight: 700; margin-bottom: 0.5rem;">
+                    <i class="fa-solid fa-route" style="color: var(--accent-purple);"></i> Personalized Learning Roadmap
+                </h3>
+                <p style="font-size: 0.9rem; color: var(--text-muted);">Step-by-step 8-week guide to acquire missing competencies for target role</p>
+                
+                <div class="timeline" id="roadmapTimeline">
+                    <!-- Injected via JS -->
+                </div>
+            </div>
+
+            <!-- Recommended Projects -->
+            <div class="glass-card">
+                <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 1rem;">
+                    <i class="fa-solid fa-code-fork" style="color: var(--primary-cyan);"></i> Recommended Project Topics
+                </h3>
+                <ul id="recommendedProjectsList" style="padding-left: 1.2rem; color: var(--text-sub);">
+                    <!-- Injected via JS -->
+                </ul>
+            </div>
+
+        </div>
+
+    </div>
+
+    <!-- Floating AI Career Chatbot Drawer Widget -->
+    <div class="chat-drawer-toggle" id="chatToggle" title="Open AI Career Mentor">
+        <i class="fa-solid fa-robot"></i>
+    </div>
+
+    <div class="chat-box" id="chatBox">
+        <div class="chat-header">
+            <span><i class="fa-solid fa-robot" style="color: var(--primary-cyan);"></i> Career Compass AI Mentor</span>
+            <i class="fa-solid fa-xmark" id="chatClose" style="cursor: pointer;"></i>
+        </div>
+        <div class="chat-messages" id="chatMessages">
+            <div class="msg msg-bot">
+                Hello! I am your AI Career Mentor. Ask me about interview prep, technical questions, or how to improve your resume score!
+            </div>
+        </div>
+        <div class="chat-input-area">
+            <input type="text" class="chat-input" id="chatInput" placeholder="Ask AI mentor a question...">
+            <button class="chat-send-btn" id="chatSendBtn"><i class="fa-solid fa-paper-plane"></i></button>
+        </div>
+    </div>
+
+    <!-- Application Script -->
+    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
