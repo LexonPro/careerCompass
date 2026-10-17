@@ -1,20 +1,33 @@
-/* Career Compass Design System */
+/* Career Compass Design System - Earth & Slate Palette */
 :root {
-    --bg: #0f1117;
-    --surface: #171a22;
-    --surface-2: #1e222c;
-    --border: #2a2f3a;
-    --border-hover: #3d4454;
-    --text: #e8eaf0;
-    --text-muted: #9aa1b2;
-    --text-faint: #636b7d;
-    --accent: #6366f1;
-    --accent-hover: #575ae0;
-    --accent-soft: rgba(99, 102, 241, 0.12);
-    --success: #22c55e;
-    --warning: #f59e0b;
-    --danger: #ef4444;
-    --info: #3b82f6;
+    /* Palette from provided swatches:
+       1: #f2f0f3 (Soft off-white)
+       2: #bec23a (Vibrant Lime / Chartreuse accent)
+       3: #617e14 (Olive green)
+       4: #134752 (Deep Slate Teal)
+       5: #353d19 (Deep Forest Olive)
+    */
+    --bg: #0c181c;
+    --surface: #12282e;
+    --surface-2: #18353d;
+    --surface-olive: #1d2513;
+    --border: #224953;
+    --border-hover: #346c7a;
+    --text: #f2f0f3;
+    --text-muted: #9eb5bd;
+    --text-faint: #5f7a83;
+    --accent: #bec23a;
+    --accent-hover: #cbd03e;
+    --accent-contrast: #0c181c;
+    --accent-soft: rgba(190, 194, 58, 0.14);
+    --olive: #617e14;
+    --teal: #134752;
+    --forest: #353d19;
+
+    --success: #78a31e;
+    --warning: #facc15;
+    --danger: #f87171;
+    --info: #38bdf8;
 
     /* Legacy element compatibility mappings */
     --bg-dark: var(--bg);
@@ -22,8 +35,8 @@
     --bg-card-hover: var(--surface-2);
     --border-glass: var(--border);
     --primary-cyan: var(--accent);
-    --primary-blue: var(--accent);
-    --accent-purple: var(--accent);
+    --primary-blue: var(--success);
+    --accent-purple: var(--success);
     --accent-pink: var(--accent);
     --success-green: var(--success);
     --warning-amber: var(--warning);
@@ -37,11 +50,11 @@
     --shadow-glow: none;
 
     /* Status Pill Palette */
-    --status-saved: #9aa1b2;
-    --status-applied: #60a5fa;
-    --status-under-review: #fbbf24;
-    --status-interviewing: #c084fc;
-    --status-offer: #34d399;
+    --status-saved: #9eb5bd;
+    --status-applied: #38bdf8;
+    --status-under-review: #facc15;
+    --status-interviewing: #bec23a;
+    --status-offer: #78a31e;
     --status-rejected: #f87171;
 }
 
@@ -245,8 +258,8 @@ body {
 /* Buttons */
 .btn-primary {
     background: var(--accent);
-    color: #ffffff;
-    font-weight: 500;
+    color: var(--accent-contrast, #0c181c);
+    font-weight: 600;
     font-size: 0.95rem;
     padding: 10px 20px;
     border: 1px solid var(--accent);
@@ -259,9 +272,16 @@ body {
     transition: background 150ms ease, border-color 150ms ease;
 }
 
+.btn-primary svg,
+.btn-primary i {
+    color: currentColor;
+    stroke: currentColor;
+}
+
 .btn-primary:hover {
     background: var(--accent-hover);
     border-color: var(--accent-hover);
+    color: var(--accent-contrast, #0c181c);
 }
 
 .btn-secondary {
@@ -403,21 +423,21 @@ body {
 }
 
 .badge-acquired {
-    background: rgba(0, 230, 118, 0.12);
-    color: var(--success-green);
-    border: 1px solid rgba(0, 230, 118, 0.3);
+    background: rgba(120, 163, 30, 0.15);
+    color: var(--success);
+    border: 1px solid rgba(120, 163, 30, 0.3);
 }
 
 .badge-missing {
-    background: rgba(255, 82, 82, 0.12);
-    color: var(--danger-red);
-    border: 1px solid rgba(255, 82, 82, 0.3);
+    background: rgba(248, 113, 113, 0.12);
+    color: var(--danger);
+    border: 1px solid rgba(248, 113, 113, 0.3);
 }
 
 .badge-keyword {
-    background: rgba(0, 242, 254, 0.12);
-    color: var(--primary-cyan);
-    border: 1px solid rgba(0, 242, 254, 0.3);
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid rgba(190, 194, 58, 0.3);
 }
 
 /* Roadmap Timeline */
@@ -450,7 +470,7 @@ body {
     height: 14px;
     border-radius: 50%;
     background: var(--primary-cyan);
-    box-shadow: 0 0 10px var(--primary-cyan);
+    box-shadow: 0 0 10px rgba(190, 194, 58, 0.4);
 }
 
 .timeline-week {
@@ -480,20 +500,20 @@ body {
     width: 60px;
     height: 60px;
     border-radius: 50%;
-    background: linear-gradient(135deg, var(--primary-cyan), var(--accent-purple));
-    color: #060911;
+    background: var(--accent);
+    color: var(--accent-contrast, #0c181c);
     display: flex;
     align-items: center;
     justify-content: center;
     font-size: 1.6rem;
     cursor: pointer;
-    box-shadow: 0 8px 24px rgba(0, 242, 254, 0.4);
+    box-shadow: 0 8px 24px rgba(190, 194, 58, 0.35);
     z-index: 1000;
     transition: transform 0.3s ease;
 }
 
 .chat-drawer-toggle:hover {
-    transform: scale(1.1);
+    transform: scale(1.08);
 }
 
 .chat-box {
@@ -503,9 +523,9 @@ body {
     width: 380px;
     max-width: calc(100vw - 40px);
     height: 480px;
-    background: rgba(13, 19, 33, 0.95);
+    background: rgba(18, 40, 46, 0.96);
     backdrop-filter: blur(20px);
-    border: 1px solid var(--border-glass);
+    border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     display: none;
     flex-direction: column;
@@ -519,8 +539,8 @@ body {
 
 .chat-header {
     padding: 14px 18px;
-    background: rgba(255, 255, 255, 0.04);
-    border-bottom: 1px solid var(--border-glass);
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -544,40 +564,40 @@ body {
 }
 
 .msg-bot {
-    background: rgba(0, 242, 254, 0.1);
-    border: 1px solid rgba(0, 242, 254, 0.2);
+    background: rgba(190, 194, 58, 0.08);
+    border: 1px solid rgba(190, 194, 58, 0.2);
     align-self: flex-start;
-    color: var(--text-main);
+    color: var(--text);
 }
 
 .msg-user {
-    background: linear-gradient(135deg, var(--primary-cyan), var(--primary-blue));
-    color: #060911;
+    background: var(--accent);
+    color: var(--accent-contrast, #0c181c);
     font-weight: 600;
     align-self: flex-end;
 }
 
 .chat-input-area {
     padding: 12px;
-    border-top: 1px solid var(--border-glass);
+    border-top: 1px solid var(--border);
     display: flex;
     gap: 8px;
 }
 
 .chat-input {
     flex: 1;
-    background: rgba(255, 255, 255, 0.06);
-    border: 1px solid var(--border-glass);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
     border-radius: 20px;
     padding: 8px 14px;
-    color: white;
+    color: var(--text);
     font-size: 0.88rem;
     outline: none;
 }
 
 .chat-send-btn {
-    background: var(--primary-cyan);
-    color: #060911;
+    background: var(--accent);
+    color: var(--accent-contrast, #0c181c);
     border: none;
     border-radius: 50%;
     width: 36px;
@@ -918,38 +938,38 @@ body {
 }
 
 .status-pill-saved {
-    background: rgba(154, 161, 178, 0.12);
-    color: #9aa1b2;
-    border: 1px solid rgba(154, 161, 178, 0.25);
+    background: rgba(158, 181, 189, 0.12);
+    color: var(--status-saved);
+    border: 1px solid rgba(158, 181, 189, 0.25);
 }
 
 .status-pill-applied {
-    background: rgba(96, 165, 250, 0.12);
-    color: #60a5fa;
-    border: 1px solid rgba(96, 165, 250, 0.25);
+    background: rgba(56, 189, 248, 0.12);
+    color: var(--status-applied);
+    border: 1px solid rgba(56, 189, 248, 0.25);
 }
 
 .status-pill-under-review {
-    background: rgba(251, 191, 36, 0.12);
-    color: #fbbf24;
-    border: 1px solid rgba(251, 191, 36, 0.25);
+    background: rgba(250, 204, 21, 0.12);
+    color: var(--status-under-review);
+    border: 1px solid rgba(250, 204, 21, 0.25);
 }
 
 .status-pill-interviewing {
-    background: rgba(192, 132, 252, 0.12);
-    color: #c084fc;
-    border: 1px solid rgba(192, 132, 252, 0.25);
+    background: rgba(190, 194, 58, 0.15);
+    color: var(--status-interviewing);
+    border: 1px solid rgba(190, 194, 58, 0.3);
 }
 
 .status-pill-offer {
-    background: rgba(52, 211, 153, 0.12);
-    color: #34d399;
-    border: 1px solid rgba(52, 211, 153, 0.25);
+    background: rgba(120, 163, 30, 0.15);
+    color: var(--status-offer);
+    border: 1px solid rgba(120, 163, 30, 0.3);
 }
 
 .status-pill-rejected {
     background: rgba(248, 113, 113, 0.12);
-    color: #f87171;
+    color: var(--status-rejected);
     border: 1px solid rgba(248, 113, 113, 0.25);
 }
 
