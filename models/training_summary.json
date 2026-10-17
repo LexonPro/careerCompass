@@ -1,14 +1,32 @@
 {
-  "dataset_file": "C:\\Users\\maury\\careerCompass\\data\\kaggle_resume_dataset.csv",
-  "total_samples": 12,
+  "dataset_file": "data\\updatedResumeDataSet.csv",
+  "total_samples": 2483,
   "categories": [
-    "Data Science",
-    "Data Engineering",
-    "Software Development Engineer",
-    "Full Stack Developer",
-    "AI/ML Engineer",
-    "DevOps Engineer"
+    "HR",
+    "DESIGNER",
+    "INFORMATION-TECHNOLOGY",
+    "TEACHER",
+    "ADVOCATE",
+    "BUSINESS-DEVELOPMENT",
+    "HEALTHCARE",
+    "FITNESS",
+    "AGRICULTURE",
+    "BPO",
+    "SALES",
+    "CONSULTANT",
+    "DIGITAL-MEDIA",
+    "AUTOMOBILE",
+    "CHEF",
+    "FINANCE",
+    "APPAREL",
+    "ENGINEERING",
+    "ACCOUNTANT",
+    "CONSTRUCTION",
+    "PUBLIC-RELATIONS",
+    "BANKING",
+    "ARTS",
+    "AVIATION"
   ],
-  "accuracy": 100.0,
-  "features_count": 445
+  "accuracy": 65.59,
+  "features_count": 3500
 }

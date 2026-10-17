@@ -2,10 +2,11 @@ import sqlite3
 import json
 import os
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "career_compass.db")
+DB_PATH = os.environ.get("CAREER_COMPASS_DB", os.path.join(os.path.dirname(__file__), "career_compass.db"))
 
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    db_path = os.environ.get("CAREER_COMPASS_DB", DB_PATH)
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -38,6 +39,27 @@ def init_db():
         learning_roadmap TEXT NOT NULL   -- JSON list of stages
     )
     """)
+
+    # Table for tracking user opportunities (jobs, internships, hackathons, contests)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS opportunities (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        company TEXT NOT NULL,
+        category TEXT NOT NULL CHECK (category IN ('Job','Internship','Hackathon','Contest / Fellowship')),
+        platform TEXT DEFAULT 'Direct',
+        status TEXT NOT NULL DEFAULT 'Applied' CHECK (status IN ('Saved','Applied','Under Review','Interviewing','Offer','Rejected')),
+        applied_date TEXT,
+        deadline TEXT,
+        interview_date TEXT,
+        opportunity_url TEXT,
+        notes TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_opportunities_status ON opportunities(status)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_opportunities_category ON opportunities(category)")
 
     # Pre-seed industry standard roles if table is empty
     cursor.execute("SELECT COUNT(*) FROM skills_taxonomy")
@@ -205,6 +227,193 @@ def get_all_roles():
     rows = cursor.fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+# ==========================================
+# OPPORTUNITY RADAR HELPER & CRUD FUNCTIONS
+# ==========================================
+
+def escape_like(query: str) -> str:
+    """Escapes backslash, percent, and underscore characters for SQL LIKE with ESCAPE '\\'."""
+    return query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+
+def create_opportunity(data: dict) -> int:
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO opportunities (
+        title, company, category, platform, status,
+        applied_date, deadline, interview_date, opportunity_url, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        data.get("title", "").strip(),
+        data.get("company", "").strip(),
+        data.get("category", "").strip(),
+        data.get("platform", "Direct").strip() if data.get("platform") else "Direct",
+        data.get("status", "Applied").strip() if data.get("status") else "Applied",
+        data.get("applied_date") or None,
+        data.get("deadline") or None,
+        data.get("interview_date") or None,
+        data.get("opportunity_url") or None,
+        data.get("notes") or None
+    ))
+    conn.commit()
+    opp_id = cursor.lastrowid
+    conn.close()
+    return opp_id
+
+def get_all_opportunities(category=None, status=None, search=None, sort="updated"):
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    query = "SELECT * FROM opportunities WHERE 1=1"
+    params = []
+    
+    if category:
+        query += " AND category = ?"
+        params.append(category)
+        
+    if status:
+        query += " AND status = ?"
+        params.append(status)
+        
+    if search:
+        escaped_search = escape_like(search.strip())
+        query += " AND (title LIKE ? ESCAPE '\\' OR company LIKE ? ESCAPE '\\' OR platform LIKE ? ESCAPE '\\')"
+        pattern = f"%{escaped_search}%"
+        params.extend([pattern, pattern, pattern])
+        
+    # Whitelist sort value; unknown -> updated
+    if sort == "deadline":
+        query += " ORDER BY CASE WHEN deadline IS NULL OR deadline = '' THEN 1 ELSE 0 END, deadline ASC, id DESC"
+    elif sort == "company":
+        query += " ORDER BY company COLLATE NOCASE ASC, id DESC"
+    else:  # "updated" (default)
+        query += " ORDER BY updated_at DESC, id DESC"
+        
+    cursor.execute(query, params)
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+def get_opportunity_by_id(opp_id: int):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM opportunities WHERE id = ?", (opp_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+def update_opportunity(opp_id: int, data: dict) -> bool:
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    allowed_fields = [
+        "title", "company", "category", "platform", "status",
+        "applied_date", "deadline", "interview_date", "opportunity_url", "notes"
+    ]
+    set_clauses = []
+    params = []
+    
+    for field in allowed_fields:
+        if field in data:
+            set_clauses.append(f"{field} = ?")
+            val = data[field]
+            if isinstance(val, str) and field in ("title", "company", "category", "platform", "status"):
+                val = val.strip()
+            params.append(val if val != "" else (None if field in ("applied_date", "deadline", "interview_date", "opportunity_url", "notes") else val))
+            
+    if not set_clauses:
+        conn.close()
+        return False
+        
+    set_clauses.append("updated_at = CURRENT_TIMESTAMP")
+    sql = f"UPDATE opportunities SET {', '.join(set_clauses)} WHERE id = ?"
+    params.append(opp_id)
+    
+    cursor.execute(sql, params)
+    conn.commit()
+    updated = cursor.rowcount > 0
+    conn.close()
+    return updated
+
+def update_opportunity_status(opp_id: int, status: str) -> bool:
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+    UPDATE opportunities
+    SET status = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+    """, (status.strip(), opp_id))
+    conn.commit()
+    updated = cursor.rowcount > 0
+    conn.close()
+    return updated
+
+def delete_opportunity(opp_id: int) -> bool:
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM opportunities WHERE id = ?", (opp_id,))
+    conn.commit()
+    deleted = cursor.rowcount > 0
+    conn.close()
+    return deleted
+
+def get_opportunity_stats():
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    # Status counts
+    cursor.execute("""
+    SELECT status, COUNT(*) as cnt
+    FROM opportunities
+    GROUP BY status
+    """)
+    status_counts = {row["status"]: row["cnt"] for row in cursor.fetchall()}
+    
+    # Category counts
+    cursor.execute("""
+    SELECT category, COUNT(*) as cnt
+    FROM opportunities
+    GROUP BY category
+    """)
+    cat_counts = {row["category"]: row["cnt"] for row in cursor.fetchall()}
+    conn.close()
+    
+    saved = status_counts.get("Saved", 0)
+    applied = status_counts.get("Applied", 0)
+    under_review = status_counts.get("Under Review", 0)
+    interviewing = status_counts.get("Interviewing", 0)
+    offer = status_counts.get("Offer", 0)
+    rejected = status_counts.get("Rejected", 0)
+    
+    total = saved + applied + under_review + interviewing + offer + rejected
+    in_progress = applied + under_review
+    
+    active_denominator = total - saved
+    if active_denominator > 0:
+        conversion_rate = round((offer / active_denominator) * 100, 1)
+    else:
+        conversion_rate = 0.0
+        
+    by_category = {
+        "Job": cat_counts.get("Job", 0),
+        "Internship": cat_counts.get("Internship", 0),
+        "Hackathon": cat_counts.get("Hackathon", 0),
+        "Contest / Fellowship": cat_counts.get("Contest / Fellowship", 0)
+    }
+    
+    return {
+        "total": total,
+        "saved": saved,
+        "applied": applied,
+        "under_review": under_review,
+        "interviewing": interviewing,
+        "offer": offer,
+        "rejected": rejected,
+        "in_progress": in_progress,
+        "conversion_rate": conversion_rate,
+        "by_category": by_category
+    }
 
 if __name__ == "__main__":
     init_db()

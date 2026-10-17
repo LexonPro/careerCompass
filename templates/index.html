@@ -28,16 +28,28 @@
     <!-- Main Content Container -->
     <div class="container">
         
-        <!-- Hero Section -->
-        <header class="hero-section">
-            <h1 class="hero-title">AI-Powered Career Guidance & <span>Resume Analyzer</span></h1>
-            <p class="hero-subtitle">
-                Automated ATS scoring, machine learning role classification, skill gap detection, and personalized learning roadmaps for engineering graduates.
-            </p>
-        </header>
+        <!-- Navigation Tabs -->
+        <div class="tabs-container" role="tablist" aria-label="Main Navigation">
+            <button role="tab" aria-selected="true" aria-controls="panel-analyzer" id="tab-analyzer" class="tab-btn active" tabindex="0">
+                Resume & ATS Analyzer
+            </button>
+            <button role="tab" aria-selected="false" aria-controls="panel-radar" id="tab-radar" class="tab-btn" tabindex="-1">
+                Opportunity Radar
+            </button>
+        </div>
 
-        <!-- Form Ingestion Card -->
-        <div class="glass-card">
+        <!-- Tab Panel 1: Resume & ATS Analyzer -->
+        <div id="panel-analyzer" role="tabpanel" aria-labelledby="tab-analyzer">
+            <!-- Hero Section -->
+            <header class="hero-section">
+                <h1 class="hero-title">AI-Powered Career Guidance & <span>Resume Analyzer</span></h1>
+                <p class="hero-subtitle">
+                    Automated ATS scoring, machine learning role classification, skill gap detection, and personalized learning roadmaps for engineering graduates.
+                </p>
+            </header>
+
+            <!-- Form Ingestion Card -->
+            <div class="glass-card">
             <form id="analyzeForm" enctype="multipart/form-data">
                 <div class="form-grid">
                     
@@ -258,7 +270,206 @@
             </div>
 
         </div>
+        <!-- End of Tab Panel 1 -->
 
+        <!-- Tab Panel 2: Opportunity Radar -->
+        <div id="panel-radar" role="tabpanel" aria-labelledby="tab-radar" hidden>
+            
+            <!-- Radar Header -->
+            <div class="radar-header">
+                <div>
+                    <h2 class="radar-title">Opportunity Radar</h2>
+                    <p class="radar-subtitle">Centralized tracker for jobs, internships, hackathons, and fellowships</p>
+                </div>
+                <div class="radar-header-actions">
+                    <button type="button" class="btn-secondary" id="exportCsvBtn" title="Export tracked opportunities to CSV" aria-label="Export tracked opportunities to CSV">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+                        <span>Export CSV</span>
+                    </button>
+                    <button type="button" class="btn-primary" id="openAddModalBtn">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                        <span>Add opportunity</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- KPI Row (Exactly 4 cards) -->
+            <div class="kpi-grid" id="radarKpiGrid">
+                <div class="kpi-card" id="kpiTotal">
+                    <div class="kpi-label">Total Tracked</div>
+                    <div class="kpi-number" id="kpiTotalVal">0</div>
+                    <div class="kpi-subtext" id="kpiCategoryBreakdown">Job: 0 · Internship: 0 · Hackathon: 0 · Contest: 0</div>
+                </div>
+                <div class="kpi-card" id="kpiInProgress">
+                    <div class="kpi-label">In Progress</div>
+                    <div class="kpi-number" id="kpiInProgressVal">0</div>
+                    <div class="kpi-subtext" id="kpiInProgressBreakdown">0 Applied · 0 Under Review</div>
+                </div>
+                <div class="kpi-card" id="kpiInterviewing">
+                    <div class="kpi-label">Interviewing / Shortlisted</div>
+                    <div class="kpi-number" id="kpiInterviewingVal">0</div>
+                    <div class="kpi-subtext">Active screening & rounds</div>
+                </div>
+                <div class="kpi-card" id="kpiOffers">
+                    <div class="kpi-label">Offers / Wins</div>
+                    <div class="kpi-number" id="kpiOffersVal">0</div>
+                    <div class="kpi-subtext" id="kpiConversionRate">0.0% conversion</div>
+                </div>
+            </div>
+
+            <!-- Toolbar -->
+            <div class="toolbar">
+                <div class="search-box">
+                    <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                    <input type="text" id="opportunitySearch" class="search-input" placeholder="Search by title, company, platform..." aria-label="Search opportunities">
+                </div>
+                <div class="filter-chips" role="group" aria-label="Category filter">
+                    <button type="button" class="chip active" data-category="All">All</button>
+                    <button type="button" class="chip" data-category="Job">Job</button>
+                    <button type="button" class="chip" data-category="Internship">Internship</button>
+                    <button type="button" class="chip" data-category="Hackathon">Hackathon</button>
+                    <button type="button" class="chip" data-category="Contest / Fellowship">Contest</button>
+                </div>
+                <div class="toolbar-selects">
+                    <select id="statusFilter" class="toolbar-select" aria-label="Filter by status">
+                        <option value="All">All Statuses</option>
+                        <option value="Saved">Saved</option>
+                        <option value="Applied">Applied</option>
+                        <option value="Under Review">Under Review</option>
+                        <option value="Interviewing">Interviewing / Shortlisted</option>
+                        <option value="Offer">Offer / Selected</option>
+                        <option value="Rejected">Rejected</option>
+                    </select>
+                    <select id="sortSelect" class="toolbar-select" aria-label="Sort opportunities">
+                        <option value="updated">Recently updated</option>
+                        <option value="deadline">Deadline soonest</option>
+                        <option value="company">Company A-Z</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Error Banner (Hidden by default) -->
+            <div id="radarErrorBanner" class="error-banner" hidden>
+                <span id="radarErrorMessage">Failed to load opportunities.</span>
+                <button type="button" class="btn-secondary" id="radarRetryBtn">Retry</button>
+            </div>
+
+            <!-- Opportunity Cards Container -->
+            <div id="opportunityCardsContainer" class="opportunities-grid" aria-live="polite">
+                <!-- Dynamically injected via app.js -->
+            </div>
+
+        </div>
+        <!-- End of Tab Panel 2 -->
+
+    </div>
+
+    <!-- Add / Edit Opportunity Modal -->
+    <div id="opportunityModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
+        <div class="modal-box">
+            <div class="modal-header">
+                <h3 class="modal-title" id="modalTitle">Add Opportunity</h3>
+                <button type="button" class="modal-close-btn" id="modalCloseBtn" aria-label="Close modal">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
+
+            <div id="modalServerErr" class="modal-error-banner" hidden></div>
+
+            <form id="opportunityForm" novalidate>
+                <input type="hidden" id="oppFormId" value="">
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppTitle">Title <span class="required">*</span></label>
+                        <input type="text" id="oppTitle" class="form-input" placeholder="e.g. SDE Intern, SIH 2026" maxlength="150" required>
+                        <span class="field-error" id="errOppTitle"></span>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppCompany">Company / Organization <span class="required">*</span></label>
+                        <input type="text" id="oppCompany" class="form-input" placeholder="e.g. Google, AICTE, Unstop" maxlength="100" required>
+                        <span class="field-error" id="errOppCompany"></span>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppCategory">Category <span class="required">*</span></label>
+                        <select id="oppCategory" class="form-select" required>
+                            <option value="Job">Job</option>
+                            <option value="Internship" selected>Internship</option>
+                            <option value="Hackathon">Hackathon</option>
+                            <option value="Contest / Fellowship">Contest / Fellowship</option>
+                        </select>
+                        <span class="field-error" id="errOppCategory"></span>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppPlatform">Platform</label>
+                        <input type="text" id="oppPlatform" class="form-input" list="platformOptions" placeholder="Direct" maxlength="50" value="Direct">
+                        <datalist id="platformOptions">
+                            <option value="LinkedIn">
+                            <option value="Unstop">
+                            <option value="Devpost">
+                            <option value="Internshala">
+                            <option value="Wellfound">
+                            <option value="Career Portal">
+                            <option value="Direct">
+                            <option value="Other">
+                        </datalist>
+                        <span class="field-error" id="errOppPlatform"></span>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppStatus">Status</label>
+                        <select id="oppStatus" class="form-select">
+                            <option value="Saved">Saved</option>
+                            <option value="Applied" selected>Applied</option>
+                            <option value="Under Review">Under Review</option>
+                            <option value="Interviewing">Interviewing / Shortlisted</option>
+                            <option value="Offer">Offer / Selected</option>
+                            <option value="Rejected">Rejected</option>
+                        </select>
+                        <span class="field-error" id="errOppStatus"></span>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppUrl">Opportunity URL</label>
+                        <input type="url" id="oppUrl" class="form-input" placeholder="https://..." maxlength="500">
+                        <span class="field-error" id="errOppUrl"></span>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppAppliedDate">Applied Date</label>
+                        <input type="date" id="oppAppliedDate" class="form-input">
+                        <span class="field-error" id="errOppAppliedDate"></span>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppDeadline">Deadline</label>
+                        <input type="date" id="oppDeadline" class="form-input">
+                        <span class="field-error" id="errOppDeadline"></span>
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="oppInterviewDate">Interview Date</label>
+                        <input type="date" id="oppInterviewDate" class="form-input">
+                        <span class="field-error" id="errOppInterviewDate"></span>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="oppNotes">Notes</label>
+                    <textarea id="oppNotes" class="form-textarea" rows="3" placeholder="Interview rounds, referral details, team info..." maxlength="2000"></textarea>
+                    <span class="field-error" id="errOppNotes"></span>
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" id="modalCancelBtn">Cancel</button>
+                    <button type="submit" class="btn-primary" id="oppSubmitBtn">Save Opportunity</button>
+                </div>
+            </form>
+        </div>
     </div>
 
     <!-- Floating AI Career Chatbot Drawer Widget -->
