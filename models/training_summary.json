@@ -1,32 +1,14 @@
 {
-  "dataset_file": "data\\updatedResumeDataSet.csv",
-  "total_samples": 2483,
+  "dataset_file": "data/kaggle_resume_dataset.csv",
+  "total_samples": 60,
   "categories": [
-    "HR",
-    "DESIGNER",
-    "INFORMATION-TECHNOLOGY",
-    "TEACHER",
-    "ADVOCATE",
-    "BUSINESS-DEVELOPMENT",
-    "HEALTHCARE",
-    "FITNESS",
-    "AGRICULTURE",
-    "BPO",
-    "SALES",
-    "CONSULTANT",
-    "DIGITAL-MEDIA",
-    "AUTOMOBILE",
-    "CHEF",
-    "FINANCE",
-    "APPAREL",
-    "ENGINEERING",
-    "ACCOUNTANT",
-    "CONSTRUCTION",
-    "PUBLIC-RELATIONS",
-    "BANKING",
-    "ARTS",
-    "AVIATION"
+    "AI/ML Engineer",
+    "Data Engineer",
+    "Data Scientist",
+    "DevOps Engineer",
+    "Full Stack Developer",
+    "Software Development Engineer (SDE)"
   ],
-  "accuracy": 65.59,
-  "features_count": 3500
+  "accuracy": 91.67,
+  "features_count": 1723
 }
