@@ -13,6 +13,7 @@ ENV/
 # Environment Variables & Secrets
 .env
 .env.local
+.flask_secret
 
 # Operating System files
 .DS_Store
