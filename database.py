@@ -1,14 +1,57 @@
-import sqlite3
+from datetime import datetime, timedelta, timezone
 import json
 import os
+import sqlite3
+
+import migrations
 
 DB_PATH = os.environ.get("CAREER_COMPASS_DB", os.path.join(os.path.dirname(__file__), "career_compass.db"))
 
+APPLICATION_STATUSES = (
+    "Saved",
+    "Preparing Application",
+    "Applied",
+    "Online Assessment",
+    "Interview Scheduled",
+    "Interview Completed",
+    "Offer Received",
+    "Rejected",
+    "Withdrawn",
+)
+
+EMPLOYMENT_TYPES = (
+    "Internship",
+    "Full-time",
+    "Part-time",
+    "Contract",
+    "Freelance",
+    "Apprenticeship",
+    "Fellowship",
+    "Graduate Program",
+    "Unknown",
+)
+
+WORK_MODES = ("Remote", "Hybrid", "On-site", "Not specified")
+
+INDIA_CITY_ALIASES = [
+    "india", "bengaluru", "bangalore", "hyderabad", "pune", "mumbai", "chennai",
+    "delhi", "new delhi", "ncr", "noida", "greater noida", "gurugram", "gurgaon",
+    "kolkata", "ahmedabad", "jaipur", "chandigarh", "kochi", "indore", "bhubaneswar",
+]
+
+DELHI_NCR_ALIASES = [
+    "delhi ncr", "delhi", "new delhi", "noida", "greater noida", "gurugram", "gurgaon",
+    "faridabad", "ghaziabad",
+]
+
+
 def get_db():
     db_path = os.environ.get("CAREER_COMPASS_DB", DB_PATH)
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=15)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
 
 def init_db():
     conn = get_db()
@@ -33,33 +76,12 @@ def init_db():
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         role_name TEXT UNIQUE NOT NULL,
         description TEXT NOT NULL,
-        core_skills TEXT NOT NULL,       -- JSON list
-        optional_skills TEXT NOT NULL,   -- JSON list
-        recommended_projects TEXT NOT NULL, -- JSON list
-        learning_roadmap TEXT NOT NULL   -- JSON list of stages
+        core_skills TEXT NOT NULL,
+        optional_skills TEXT NOT NULL,
+        recommended_projects TEXT NOT NULL,
+        learning_roadmap TEXT NOT NULL
     )
     """)
-
-    # Table for tracking user opportunities (jobs, internships, hackathons, contests)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS opportunities (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        title TEXT NOT NULL,
-        company TEXT NOT NULL,
-        category TEXT NOT NULL CHECK (category IN ('Job','Internship','Hackathon','Contest / Fellowship')),
-        platform TEXT DEFAULT 'Direct',
-        status TEXT NOT NULL DEFAULT 'Applied' CHECK (status IN ('Saved','Applied','Under Review','Interviewing','Offer','Rejected')),
-        applied_date TEXT,
-        deadline TEXT,
-        interview_date TEXT,
-        opportunity_url TEXT,
-        notes TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_opportunities_status ON opportunities(status)")
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_opportunities_category ON opportunities(category)")
 
     # Pre-seed industry standard roles if table is empty
     cursor.execute("SELECT COUNT(*) FROM skills_taxonomy")
@@ -183,27 +205,223 @@ def init_db():
             ))
 
     conn.commit()
+    migrations.run_migrations(conn)
     conn.close()
 
-def save_scan(user_name, target_role, ats_score, readiness_score, details):
+
+# ==========================================
+# USER & PROFILE DATA ACCESS
+# ==========================================
+
+def create_user(email: str, full_name: str, password_hash: str) -> int:
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO users (email, full_name, password_hash) VALUES (?, ?, ?)",
+        (email.strip().lower(), full_name.strip(), password_hash),
+    )
+    user_id = cursor.lastrowid
+    cursor.execute("INSERT INTO user_profiles (user_id) VALUES (?)", (user_id,))
+    conn.commit()
+    conn.close()
+    return user_id
+
+
+def get_user_by_email(email: str):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM users WHERE email = ?", (email.strip().lower(),))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_user_by_id(user_id: int):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, email, full_name, is_active, created_at FROM users WHERE id = ?", (user_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_user_profile(user_id: int):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,))
+    row = cursor.fetchone()
+    if not row:
+        cursor.execute("INSERT OR IGNORE INTO user_profiles (user_id) VALUES (?)", (user_id,))
+        conn.commit()
+        cursor.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,))
+        row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return None
+    prof = dict(row)
+    for field in (
+        "preferred_domains",
+        "preferred_roles",
+        "preferred_locations",
+        "preferred_work_modes",
+        "preferred_employment_types",
+        "resume_skills",
+    ):
+        try:
+            prof[field] = json.loads(prof.get(field) or "[]")
+        except Exception:
+            prof[field] = []
+    return prof
+
+
+def update_user_profile(user_id: int, data: dict):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("INSERT OR IGNORE INTO user_profiles (user_id) VALUES (?)", (user_id,))
+
+    json_fields = (
+        "preferred_domains",
+        "preferred_roles",
+        "preferred_locations",
+        "preferred_work_modes",
+        "preferred_employment_types",
+        "resume_skills",
+    )
+    set_clauses = []
+    params = []
+    for f in json_fields:
+        if f in data:
+            val = data[f] if isinstance(data[f], list) else []
+            cleaned = list(dict.fromkeys(str(x).strip() for x in val if str(x).strip()))
+            set_clauses.append(f"{f} = ?")
+            params.append(json.dumps(cleaned))
+
+    if "graduation_year" in data:
+        set_clauses.append("graduation_year = ?")
+        params.append(data["graduation_year"])
+    if "experience_years" in data:
+        set_clauses.append("experience_years = ?")
+        params.append(data["experience_years"])
+    if "experience_level" in data:
+        set_clauses.append("experience_level = ?")
+        params.append(data["experience_level"])
+
+    if "full_name" in data and isinstance(data["full_name"], str) and data["full_name"].strip():
+        cursor.execute(
+            "UPDATE users SET full_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (data["full_name"].strip(), user_id),
+        )
+
+    if set_clauses:
+        set_clauses.append("updated_at = CURRENT_TIMESTAMP")
+        sql = f"UPDATE user_profiles SET {', '.join(set_clauses)} WHERE user_id = ?"
+        params.append(user_id)
+        cursor.execute(sql, params)
+
+    conn.commit()
+    conn.close()
+    return get_user_profile(user_id)
+
+
+def sync_resume_skills_to_profile(user_id: int, skills: list, target_role: str = None):
+    """Merges newly parsed resume skills and target role into the user's recommendation profile."""
+    if not user_id:
+        return
+    prof = get_user_profile(user_id)
+    if not prof:
+        return
+    existing_skills = prof.get("resume_skills") or []
+    merged_skills = sorted(set(existing_skills).union(set(skills or [])))
+    roles = prof.get("preferred_roles") or []
+    if target_role and target_role not in roles:
+        roles = [target_role] + roles
+    update_user_profile(user_id, {"resume_skills": merged_skills, "preferred_roles": roles[:5]})
+
+
+# ==========================================
+# RESUME SCANS & ROLE TAXONOMY
+# ==========================================
+
+def save_scan(user_name, target_role, ats_score, readiness_score, details, user_id=None):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
-    INSERT INTO scans (user_name, target_role, ats_score, readiness_score, details_json)
-    VALUES (?, ?, ?, ?, ?)
-    """, (user_name, target_role, ats_score, readiness_score, json.dumps(details)))
+    INSERT INTO scans (user_name, target_role, ats_score, readiness_score, details_json, user_id)
+    VALUES (?, ?, ?, ?, ?, ?)
+    """, (user_name, target_role, ats_score, readiness_score, json.dumps(details), user_id))
     conn.commit()
     scan_id = cursor.lastrowid
     conn.close()
     return scan_id
 
-def get_recent_scans(limit=10):
+
+def get_recent_scans(limit=10, user_id=None):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, user_name, target_role, ats_score, readiness_score, timestamp FROM scans ORDER BY id DESC LIMIT ?", (limit,))
+    if user_id is not None:
+        cursor.execute(
+            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json, user_id FROM scans WHERE user_id = ? OR user_id IS NULL ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        )
+    else:
+        cursor.execute(
+            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json, user_id FROM scans WHERE user_id IS NULL ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
     rows = cursor.fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    scans = []
+    for r in rows:
+        item = {
+            "id": r["id"],
+            "user_name": r["user_name"],
+            "target_role": r["target_role"],
+            "ats_score": r["ats_score"],
+            "readiness_score": r["readiness_score"],
+            "timestamp": r["timestamp"],
+        }
+        try:
+            details = json.loads(r["details_json"]) if r["details_json"] else {}
+            item["filename"] = details.get("filename", "")
+            item["has_full_report"] = isinstance(details.get("analysis_result"), dict)
+        except Exception:
+            item["filename"] = ""
+            item["has_full_report"] = False
+        scans.append(item)
+    return scans
+
+
+def get_scan_by_id(scan_id: int, user_id=None):
+    conn = get_db()
+    cursor = conn.cursor()
+    if user_id is not None:
+        cursor.execute("SELECT * FROM scans WHERE id = ? AND (user_id = ? OR user_id IS NULL)", (scan_id, user_id))
+    else:
+        cursor.execute("SELECT * FROM scans WHERE id = ? AND user_id IS NULL", (scan_id,))
+    row = cursor.fetchone()
+    conn.close()
+    if not row:
+        return None
+    res = dict(row)
+    try:
+        res["details"] = json.loads(res["details_json"]) if res["details_json"] else {}
+    except Exception:
+        res["details"] = {}
+    return res
+
+
+def delete_scan(scan_id: int, user_id=None) -> bool:
+    conn = get_db()
+    cursor = conn.cursor()
+    if user_id is not None:
+        cursor.execute("DELETE FROM scans WHERE id = ? AND (user_id = ? OR user_id IS NULL)", (scan_id, user_id))
+    else:
+        cursor.execute("DELETE FROM scans WHERE id = ? AND user_id IS NULL", (scan_id,))
+    conn.commit()
+    deleted = cursor.rowcount > 0
+    conn.close()
+    return deleted
+
 
 def get_role_taxonomy(role_name):
     conn = get_db()
@@ -220,201 +438,717 @@ def get_role_taxonomy(role_name):
         return res
     return None
 
+
 def get_all_roles():
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT role_name, description FROM skills_taxonomy ORDER BY role_name ASC")
+    cursor.execute("SELECT role_name, description, core_skills FROM skills_taxonomy ORDER BY role_name ASC")
     rows = cursor.fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    results = []
+    for r in rows:
+        item = {"role_name": r["role_name"], "description": r["description"]}
+        try:
+            item["core_skills"] = json.loads(r["core_skills"])
+        except Exception:
+            item["core_skills"] = []
+        results.append(item)
+    return results
+
 
 # ==========================================
-# OPPORTUNITY RADAR HELPER & CRUD FUNCTIONS
+# DISCOVERY OPPORTUNITIES & SOURCES (STAGES 1-5, 10)
 # ==========================================
 
 def escape_like(query: str) -> str:
     """Escapes backslash, percent, and underscore characters for SQL LIKE with ESCAPE '\\'."""
-    return query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    return query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
-def create_opportunity(data: dict) -> int:
+
+def _row_to_opportunity_dict(row) -> dict:
+    d = dict(row)
+    for jf in ("required_skills", "also_seen_on"):
+        try:
+            d[jf] = json.loads(d.get(jf) or "[]")
+        except Exception:
+            d[jf] = []
+    d["is_active"] = bool(d.get("is_active", 1))
+    return d
+
+
+def _build_location_clause(loc_values: list, params: list) -> str:
+    or_parts = []
+    for loc in loc_values:
+        loc_clean = loc.strip().lower()
+        if not loc_clean:
+            continue
+        if loc_clean == "remote":
+            or_parts.append("(LOWER(work_mode) = 'remote' OR LOWER(location) LIKE ? ESCAPE '\\')")
+            params.append("%remote%")
+        elif loc_clean == "india":
+            sub = ["LOWER(location_country) = 'india'"]
+            for alias in INDIA_CITY_ALIASES:
+                sub.append("LOWER(location) LIKE ? ESCAPE '\\'")
+                params.append(f"%{escape_like(alias)}%")
+            or_parts.append(f"({' OR '.join(sub)})")
+        elif loc_clean in ("delhi ncr", "delhi"):
+            sub = []
+            for alias in DELHI_NCR_ALIASES:
+                sub.append("LOWER(location) LIKE ? ESCAPE '\\'")
+                params.append(f"%{escape_like(alias)}%")
+            or_parts.append(f"({' OR '.join(sub)})")
+        elif loc_clean == "bengaluru":
+            or_parts.append("(LOWER(location) LIKE ? ESCAPE '\\' OR LOWER(location) LIKE ? ESCAPE '\\')")
+            params.extend(["%bengaluru%", "%bangalore%"])
+        elif loc_clean == "gurugram":
+            or_parts.append("(LOWER(location) LIKE ? ESCAPE '\\' OR LOWER(location) LIKE ? ESCAPE '\\')")
+            params.extend(["%gurugram%", "%gurgaon%"])
+        elif loc_clean == "other cities":
+            known = INDIA_CITY_ALIASES + ["remote", "not specified"]
+            neg = []
+            for k in known:
+                neg.append("LOWER(location) NOT LIKE ? ESCAPE '\\'")
+                params.append(f"%{escape_like(k)}%")
+            or_parts.append(f"({' AND '.join(neg)})")
+        else:
+            escaped = escape_like(loc_clean)
+            or_parts.append("(LOWER(location) LIKE ? ESCAPE '\\' OR LOWER(location_country) LIKE ? ESCAPE '\\')")
+            params.extend([f"%{escaped}%", f"%{escaped}%"])
+    return f"({' OR '.join(or_parts)})" if or_parts else ""
+
+
+def _build_compensation_clause(brackets: list, params: list) -> str:
+    or_parts = []
+    for b in brackets:
+        val = b.strip().lower()
+        if val == "unpaid":
+            or_parts.append("compensation_period = 'unpaid'")
+        elif val == "not_disclosed":
+            or_parts.append("(compensation_period = 'unknown' AND stipend_min IS NULL AND stipend_max IS NULL AND salary_min IS NULL AND salary_max IS NULL)")
+        elif val == "below_10000":
+            or_parts.append("((stipend_min IS NOT NULL AND stipend_min > 0 AND stipend_min < 10000) OR (stipend_max IS NOT NULL AND stipend_max > 0 AND stipend_max < 10000))")
+        elif val == "10000_20000":
+            or_parts.append("(COALESCE(stipend_max, stipend_min) >= 10000 AND COALESCE(stipend_min, stipend_max) <= 20000)")
+        elif val == "20000_40000":
+            or_parts.append("(COALESCE(stipend_max, stipend_min) >= 20000 AND COALESCE(stipend_min, stipend_max) <= 40000)")
+        elif val == "40000_60000":
+            or_parts.append("(COALESCE(stipend_max, stipend_min) >= 40000 AND COALESCE(stipend_min, stipend_max) <= 60000)")
+        elif val == "above_60000":
+            or_parts.append("(COALESCE(stipend_max, stipend_min) >= 60000 OR COALESCE(salary_max, salary_min) >= 720000)")
+    return f"({' OR '.join(or_parts)})" if or_parts else ""
+
+
+def query_opportunities(filters: dict) -> dict:
+    """Server-side multi-select filtering, sorting, and pagination over discovered opportunities."""
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("""
-    INSERT INTO opportunities (
-        title, company, category, platform, status,
-        applied_date, deadline, interview_date, opportunity_url, notes
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        data.get("title", "").strip(),
-        data.get("company", "").strip(),
-        data.get("category", "").strip(),
-        data.get("platform", "Direct").strip() if data.get("platform") else "Direct",
-        data.get("status", "Applied").strip() if data.get("status") else "Applied",
-        data.get("applied_date") or None,
-        data.get("deadline") or None,
-        data.get("interview_date") or None,
-        data.get("opportunity_url") or None,
-        data.get("notes") or None
-    ))
-    conn.commit()
-    opp_id = cursor.lastrowid
-    conn.close()
-    return opp_id
 
-def get_all_opportunities(category=None, status=None, search=None, sort="updated"):
-    conn = get_db()
-    cursor = conn.cursor()
-    
-    query = "SELECT * FROM opportunities WHERE 1=1"
+    where_clauses = []
     params = []
-    
-    if category:
-        query += " AND category = ?"
-        params.append(category)
-        
-    if status:
-        query += " AND status = ?"
-        params.append(status)
-        
+
+    if not filters.get("include_inactive"):
+        where_clauses.append("is_active = 1")
+
+    # Search across title, company, skills, domain, location, description
+    search = (filters.get("search") or "").strip()
     if search:
-        escaped_search = escape_like(search.strip())
-        query += " AND (title LIKE ? ESCAPE '\\' OR company LIKE ? ESCAPE '\\' OR platform LIKE ? ESCAPE '\\')"
-        pattern = f"%{escaped_search}%"
-        params.extend([pattern, pattern, pattern])
-        
-    # Whitelist sort value; unknown -> updated
-    if sort == "deadline":
-        query += " ORDER BY CASE WHEN deadline IS NULL OR deadline = '' THEN 1 ELSE 0 END, deadline ASC, id DESC"
-    elif sort == "company":
-        query += " ORDER BY company COLLATE NOCASE ASC, id DESC"
-    else:  # "updated" (default)
-        query += " ORDER BY updated_at DESC, id DESC"
-        
-    cursor.execute(query, params)
+        tokens = [t for t in search.split() if t]
+        for tok in tokens:
+            esc = escape_like(tok.lower())
+            pat = f"%{esc}%"
+            where_clauses.append(
+                "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(company_name) LIKE ? ESCAPE '\\' "
+                "OR LOWER(required_skills) LIKE ? ESCAPE '\\' OR LOWER(domain) LIKE ? ESCAPE '\\' "
+                "OR LOWER(location) LIKE ? ESCAPE '\\' OR LOWER(description) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pat, pat, pat, pat, pat, pat])
+
+    # Multi-select OR within category, AND between categories
+    emp_types = filters.get("employment_type") or []
+    if emp_types:
+        placeholders = ", ".join(["?"] * len(emp_types))
+        where_clauses.append(f"employment_type IN ({placeholders})")
+        params.extend(emp_types)
+
+    work_modes = filters.get("work_mode") or []
+    if work_modes:
+        placeholders = ", ".join(["?"] * len(work_modes))
+        where_clauses.append(f"work_mode IN ({placeholders})")
+        params.extend(work_modes)
+
+    domains = filters.get("domain") or []
+    if domains:
+        placeholders = ", ".join(["?"] * len(domains))
+        where_clauses.append(f"domain IN ({placeholders})")
+        params.extend(domains)
+
+    experiences = filters.get("experience") or []
+    if experiences:
+        placeholders = ", ".join(["?"] * len(experiences))
+        where_clauses.append(f"experience_required IN ({placeholders})")
+        params.extend(experiences)
+
+    locations = filters.get("location") or []
+    if locations:
+        loc_sql = _build_location_clause(locations, params)
+        if loc_sql:
+            where_clauses.append(loc_sql)
+
+    sources = filters.get("source") or []
+    if sources:
+        source_ors = []
+        for s in sources:
+            source_ors.append("source_id = ?")
+            params.append(s)
+            source_ors.append("also_seen_on LIKE ? ESCAPE '\\'")
+            params.append(f'%"{escape_like(s)}"%')
+        where_clauses.append(f"({' OR '.join(source_ors)})")
+
+    # Compensation brackets + numeric stipend bounds
+    brackets = filters.get("stipend_bracket") or []
+    if brackets:
+        comp_sql = _build_compensation_clause(brackets, params)
+        if comp_sql:
+            where_clauses.append(comp_sql)
+
+    stipend_min = filters.get("stipend_min")
+    if stipend_min is not None:
+        where_clauses.append("COALESCE(stipend_max, stipend_min) >= ?")
+        params.append(stipend_min)
+
+    stipend_max = filters.get("stipend_max")
+    if stipend_max is not None:
+        where_clauses.append("COALESCE(stipend_min, stipend_max) <= ?")
+        params.append(stipend_max)
+
+    # Posted date filter (actual posted_at only — unknown posted_at excluded when window chosen)
+    posted_after = (filters.get("posted_after") or "").strip().lower()
+    if posted_after and posted_after != "any":
+        now = datetime.now(timezone.utc)
+        cutoff = None
+        if posted_after == "24h":
+            cutoff = now - timedelta(hours=24)
+        elif posted_after == "3d":
+            cutoff = now - timedelta(days=3)
+        elif posted_after == "7d":
+            cutoff = now - timedelta(days=7)
+        elif posted_after == "15d":
+            cutoff = now - timedelta(days=15)
+        elif posted_after == "30d":
+            cutoff = now - timedelta(days=30)
+        else:
+            # Explicit YYYY-MM-DD
+            cutoff_str = posted_after[:10]
+            where_clauses.append("posted_at IS NOT NULL AND substr(posted_at, 1, 10) >= ?")
+            params.append(cutoff_str)
+            cutoff = None
+        if cutoff is not None:
+            where_clauses.append("posted_at IS NOT NULL AND posted_at >= ?")
+            params.append(cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    # Deadline filter
+    deadline_before = (filters.get("deadline_before") or "").strip().lower()
+    if deadline_before:
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if deadline_before == "none":
+            where_clauses.append("(deadline IS NULL OR deadline = '')")
+        elif deadline_before == "today":
+            where_clauses.append("deadline = ?")
+            params.append(today_str)
+        elif deadline_before in ("3d", "7d", "15d"):
+            days = int(deadline_before[:-1])
+            end_str = (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%d")
+            where_clauses.append("deadline IS NOT NULL AND deadline >= ? AND deadline <= ?")
+            params.extend([today_str, end_str])
+        else:
+            where_clauses.append("deadline IS NOT NULL AND deadline <= ?")
+            params.append(deadline_before[:10])
+
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+
+    # Sorting (real data fields only — never fake relevance)
+    sort = (filters.get("sort") or "latest").strip().lower()
+    if sort == "oldest":
+        order_sql = "ORDER BY CASE WHEN posted_at IS NULL THEN 1 ELSE 0 END, posted_at ASC, id ASC"
+    elif sort == "deadline":
+        order_sql = "ORDER BY CASE WHEN deadline IS NULL OR deadline = '' THEN 1 ELSE 0 END, deadline ASC, id DESC"
+    elif sort == "highest_stipend":
+        order_sql = "ORDER BY COALESCE(stipend_max, stipend_min, CASE WHEN salary_max IS NOT NULL THEN salary_max / 12 ELSE NULL END, -1) DESC, id DESC"
+    elif sort == "relevant" and search:
+        tokens = [t.lower() for t in search.split() if t]
+        score_exprs = []
+        order_params = []
+        for tok in tokens[:5]:
+            pat_tok = f"%{escape_like(tok)}%"
+            score_exprs.append(
+                "(CASE WHEN LOWER(title) LIKE ? ESCAPE '\\' THEN 3 ELSE 0 END + "
+                "CASE WHEN LOWER(required_skills) LIKE ? ESCAPE '\\' THEN 2 ELSE 0 END + "
+                "CASE WHEN LOWER(company_name) LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END)"
+            )
+            order_params.extend([pat_tok, pat_tok, pat_tok])
+        score_sql = " + ".join(score_exprs) if score_exprs else "0"
+        order_sql = f"ORDER BY ({score_sql}) DESC, CASE WHEN posted_at IS NULL THEN 1 ELSE 0 END, posted_at DESC, id DESC"
+    else:  # latest (default)
+        order_sql = "ORDER BY CASE WHEN posted_at IS NULL THEN 1 ELSE 0 END, posted_at DESC, first_seen_at DESC, id DESC"
+        order_params = []
+
+    if sort != "relevant" or not search:
+        order_params = []
+
+    page = max(int(filters.get("page") or 1), 1)
+    page_size = min(max(int(filters.get("page_size") or 20), 1), 100)
+    offset = (page - 1) * page_size
+
+    count_sql = f"SELECT COUNT(*) FROM opportunities {where_sql}"
+    cursor.execute(count_sql, params)
+    total = cursor.fetchone()[0]
+
+    data_sql = f"SELECT * FROM opportunities {where_sql} {order_sql} LIMIT ? OFFSET ?"
+    cursor.execute(data_sql, params + order_params + [page_size, offset])
     rows = cursor.fetchall()
     conn.close()
-    return [dict(r) for r in rows]
 
-def get_opportunity_by_id(opp_id: int):
+    total_pages = max((total + page_size - 1) // page_size, 1)
+    return {
+        "opportunities": [_row_to_opportunity_dict(r) for r in rows],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
+
+
+def get_discovered_opportunity_by_id(opp_id: int):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM opportunities WHERE id = ?", (opp_id,))
     row = cursor.fetchone()
     conn.close()
-    return dict(row) if row else None
+    return _row_to_opportunity_dict(row) if row else None
 
-def update_opportunity(opp_id: int, data: dict) -> bool:
-    conn = get_db()
-    cursor = conn.cursor()
-    
-    allowed_fields = [
-        "title", "company", "category", "platform", "status",
-        "applied_date", "deadline", "interview_date", "opportunity_url", "notes"
-    ]
-    set_clauses = []
-    params = []
-    
-    for field in allowed_fields:
-        if field in data:
-            set_clauses.append(f"{field} = ?")
-            val = data[field]
-            if isinstance(val, str) and field in ("title", "company", "category", "platform", "status"):
-                val = val.strip()
-            params.append(val if val != "" else (None if field in ("applied_date", "deadline", "interview_date", "opportunity_url", "notes") else val))
-            
-    if not set_clauses:
-        conn.close()
-        return False
-        
-    set_clauses.append("updated_at = CURRENT_TIMESTAMP")
-    sql = f"UPDATE opportunities SET {', '.join(set_clauses)} WHERE id = ?"
-    params.append(opp_id)
-    
-    cursor.execute(sql, params)
-    conn.commit()
-    updated = cursor.rowcount > 0
-    conn.close()
-    return updated
 
-def update_opportunity_status(opp_id: int, status: str) -> bool:
+def get_opportunity_sources():
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
-    UPDATE opportunities
-    SET status = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-    """, (status.strip(), opp_id))
-    conn.commit()
-    updated = cursor.rowcount > 0
+        SELECT s.*,
+               (SELECT COUNT(*) FROM opportunities o WHERE o.source_id = s.id AND o.is_active = 1) AS active_count
+        FROM opportunity_sources s
+        ORDER BY
+            CASE s.integration_mode
+                WHEN 'api_integrated' THEN 0
+                WHEN 'rss_integrated' THEN 1
+                WHEN 'configurable_api' THEN 2
+                ELSE 3
+            END,
+            s.name ASC
+    """)
+    rows = cursor.fetchall()
     conn.close()
-    return updated
+    sources = []
+    for r in rows:
+        item = dict(r)
+        try:
+            item["requires_env_vars"] = json.loads(item.get("requires_env_vars") or "[]")
+        except Exception:
+            item["requires_env_vars"] = []
+        item["is_enabled"] = bool(item.get("is_enabled", 1))
+        sources.append(item)
+    return sources
 
-def delete_opportunity(opp_id: int) -> bool:
+
+def get_sync_status():
+    sources = get_opportunity_sources()
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM opportunities WHERE id = ?", (opp_id,))
+    cursor.execute("""
+        SELECT l.*, s.name AS source_name
+        FROM sync_logs l
+        LEFT JOIN opportunity_sources s ON l.source_id = s.id
+        ORDER BY l.id DESC
+        LIMIT 30
+    """)
+    logs = [dict(r) for r in cursor.fetchall()]
+    cursor.execute("SELECT COUNT(*) FROM opportunities WHERE is_active = 1")
+    active_total = cursor.fetchone()[0]
+    conn.close()
+    return {
+        "active_opportunities": active_total,
+        "sources": sources,
+        "recent_logs": logs,
+    }
+
+
+def report_opportunity(opp_id: int, user_id, reason: str, details: str = "") -> int:
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO opportunity_reports (opportunity_id, user_id, reason, details) VALUES (?, ?, ?, ?)",
+        (opp_id, user_id, reason.strip(), (details or "").strip() or None),
+    )
+    conn.commit()
+    report_id = cursor.lastrowid
+    conn.close()
+    return report_id
+
+
+# ==========================================
+# USER APPLICATIONS & STATUS HISTORY (STAGE 6 & 7)
+# ==========================================
+
+def create_application(user_id: int, data: dict) -> int:
+    conn = get_db()
+    cursor = conn.cursor()
+    status = data.get("current_status") or "Saved"
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    saved_date = data.get("saved_date") or today_str
+    applied_date = data.get("applied_date") or (today_str if status == "Applied" else None)
+
+    cursor.execute("""
+        INSERT INTO applications (
+            user_id, opportunity_id, company, position, original_platform,
+            employment_type, work_mode, location, application_url, original_listing_url,
+            current_status, saved_date, applied_date, deadline, assessment_date,
+            interview_date, follow_up_date, notes, recruiter_name, recruiter_email,
+            recruiter_notes, offer_details
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        user_id,
+        data.get("opportunity_id"),
+        data["company"].strip(),
+        data["position"].strip(),
+        (data.get("original_platform") or "Direct").strip(),
+        data.get("employment_type") or "Unknown",
+        data.get("work_mode") or "Not specified",
+        (data.get("location") or "").strip(),
+        data.get("application_url") or None,
+        data.get("original_listing_url") or None,
+        status,
+        saved_date,
+        applied_date,
+        data.get("deadline") or None,
+        data.get("assessment_date") or None,
+        data.get("interview_date") or None,
+        data.get("follow_up_date") or None,
+        data.get("notes") or None,
+        data.get("recruiter_name") or None,
+        data.get("recruiter_email") or None,
+        data.get("recruiter_notes") or None,
+        data.get("offer_details") or None,
+    ))
+    app_id = cursor.lastrowid
+    cursor.execute("""
+        INSERT INTO application_status_history (application_id, user_id, previous_status, new_status, note)
+        VALUES (?, ?, NULL, ?, ?)
+    """, (app_id, user_id, status, data.get("status_note") or "Application tracked"))
+    conn.commit()
+    conn.close()
+    return app_id
+
+
+def get_applications(user_id: int, filters: dict = None) -> list:
+    filters = filters or {}
+    conn = get_db()
+    cursor = conn.cursor()
+
+    query = "SELECT * FROM applications WHERE user_id = ?"
+    params = [user_id]
+
+    status = filters.get("status")
+    if status and status != "All":
+        query += " AND current_status = ?"
+        params.append(status)
+
+    emp = filters.get("employment_type")
+    if emp and emp != "All":
+        query += " AND employment_type = ?"
+        params.append(emp)
+
+    mode = filters.get("work_mode")
+    if mode and mode != "All":
+        query += " AND work_mode = ?"
+        params.append(mode)
+
+    search = (filters.get("search") or "").strip()
+    if search:
+        esc = escape_like(search.lower())
+        pat = f"%{esc}%"
+        query += " AND (LOWER(position) LIKE ? ESCAPE '\\' OR LOWER(company) LIKE ? ESCAPE '\\' OR LOWER(original_platform) LIKE ? ESCAPE '\\')"
+        params.extend([pat, pat, pat])
+
+    sort = (filters.get("sort") or "updated").lower()
+    if sort == "deadline":
+        query += " ORDER BY CASE WHEN deadline IS NULL OR deadline = '' THEN 1 ELSE 0 END, deadline ASC, id DESC"
+    elif sort == "company":
+        query += " ORDER BY company COLLATE NOCASE ASC, id DESC"
+    elif sort == "follow_up":
+        query += " ORDER BY CASE WHEN follow_up_date IS NULL OR follow_up_date = '' THEN 1 ELSE 0 END, follow_up_date ASC, id DESC"
+    else:
+        query += " ORDER BY updated_at DESC, id DESC"
+
+    cursor.execute(query, params)
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
+
+
+def get_application_by_id(user_id: int, app_id: int):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM applications WHERE id = ? AND user_id = ?", (app_id, user_id))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return None
+    app_dict = dict(row)
+    cursor.execute(
+        "SELECT id, previous_status, new_status, note, changed_at FROM application_status_history WHERE application_id = ? AND user_id = ? ORDER BY id ASC",
+        (app_id, user_id),
+    )
+    app_dict["status_history"] = [dict(h) for h in cursor.fetchall()]
+    conn.close()
+    return app_dict
+
+
+def update_application(user_id: int, app_id: int, data: dict) -> bool:
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM applications WHERE id = ? AND user_id = ?", (app_id, user_id))
+    existing = cursor.fetchone()
+    if not existing:
+        conn.close()
+        return False
+    existing_dict = dict(existing)
+
+    allowed = [
+        "company", "position", "original_platform", "employment_type", "work_mode",
+        "location", "application_url", "original_listing_url", "current_status",
+        "saved_date", "applied_date", "deadline", "assessment_date", "interview_date",
+        "follow_up_date", "notes", "recruiter_name", "recruiter_email",
+        "recruiter_notes", "offer_details",
+    ]
+    set_clauses = []
+    params = []
+    for f in allowed:
+        if f in data:
+            set_clauses.append(f"{f} = ?")
+            val = data[f]
+            if isinstance(val, str):
+                val = val.strip()
+            params.append(val if val != "" else None)
+
+    new_status = data.get("current_status")
+    if new_status == "Applied" and "applied_date" not in data and not existing_dict.get("applied_date"):
+        set_clauses.append("applied_date = ?")
+        params.append(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+
+    if not set_clauses:
+        conn.close()
+        return False
+
+    set_clauses.append("updated_at = CURRENT_TIMESTAMP")
+    sql = f"UPDATE applications SET {', '.join(set_clauses)} WHERE id = ? AND user_id = ?"
+    params.extend([app_id, user_id])
+    cursor.execute(sql, params)
+
+    # Record immutable status transition when status changes
+    if new_status and new_status != existing_dict["current_status"]:
+        cursor.execute("""
+            INSERT INTO application_status_history (application_id, user_id, previous_status, new_status, note)
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            app_id,
+            user_id,
+            existing_dict["current_status"],
+            new_status,
+            (data.get("status_note") or "").strip() or None,
+        ))
+
+    conn.commit()
+    conn.close()
+    return True
+
+
+def delete_application(user_id: int, app_id: int) -> bool:
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM applications WHERE id = ? AND user_id = ?", (app_id, user_id))
     conn.commit()
     deleted = cursor.rowcount > 0
     conn.close()
     return deleted
 
-def get_opportunity_stats():
+
+def get_application_history(user_id: int, app_id: int):
     conn = get_db()
     cursor = conn.cursor()
-    
-    # Status counts
-    cursor.execute("""
-    SELECT status, COUNT(*) as cnt
-    FROM opportunities
-    GROUP BY status
-    """)
-    status_counts = {row["status"]: row["cnt"] for row in cursor.fetchall()}
-    
-    # Category counts
-    cursor.execute("""
-    SELECT category, COUNT(*) as cnt
-    FROM opportunities
-    GROUP BY category
-    """)
-    cat_counts = {row["category"]: row["cnt"] for row in cursor.fetchall()}
+    cursor.execute("SELECT id FROM applications WHERE id = ? AND user_id = ?", (app_id, user_id))
+    if not cursor.fetchone():
+        conn.close()
+        return None
+    cursor.execute(
+        "SELECT id, application_id, previous_status, new_status, note, changed_at FROM application_status_history WHERE application_id = ? AND user_id = ? ORDER BY id ASC",
+        (app_id, user_id),
+    )
+    rows = [dict(r) for r in cursor.fetchall()]
     conn.close()
-    
-    saved = status_counts.get("Saved", 0)
-    applied = status_counts.get("Applied", 0)
-    under_review = status_counts.get("Under Review", 0)
-    interviewing = status_counts.get("Interviewing", 0)
-    offer = status_counts.get("Offer", 0)
-    rejected = status_counts.get("Rejected", 0)
-    
-    total = saved + applied + under_review + interviewing + offer + rejected
-    in_progress = applied + under_review
-    
-    active_denominator = total - saved
-    if active_denominator > 0:
-        conversion_rate = round((offer / active_denominator) * 100, 1)
-    else:
-        conversion_rate = 0.0
-        
-    by_category = {
-        "Job": cat_counts.get("Job", 0),
-        "Internship": cat_counts.get("Internship", 0),
-        "Hackathon": cat_counts.get("Hackathon", 0),
-        "Contest / Fellowship": cat_counts.get("Contest / Fellowship", 0)
-    }
-    
+    return rows
+
+
+def get_application_analytics(user_id: int, window: str = "all") -> dict:
+    """Computes real DB analytics for the authenticated user within the requested date window."""
+    conn = get_db()
+    cursor = conn.cursor()
+
+    where_sql = "WHERE user_id = ?"
+    params = [user_id]
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
+
+    window = (window or "all").lower()
+    if window in ("7d", "30d", "90d"):
+        days = int(window[:-1])
+        cutoff = (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+        where_sql += " AND created_at >= ?"
+        params.append(cutoff)
+
+    cursor.execute(f"SELECT * FROM applications {where_sql}", params)
+    apps = [dict(r) for r in cursor.fetchall()]
+
+    status_counts = {s: 0 for s in APPLICATION_STATUSES}
+    by_source = {}
+    by_employment_type = {}
+    timeline_counts = {}
+
+    for app in apps:
+        st = app.get("current_status") or "Saved"
+        status_counts[st] = status_counts.get(st, 0) + 1
+
+        src = app.get("original_platform") or "Direct"
+        by_source[src] = by_source.get(src, 0) + 1
+
+        emp = app.get("employment_type") or "Unknown"
+        by_employment_type[emp] = by_employment_type.get(emp, 0) + 1
+
+        day_key = (app.get("applied_date") or app.get("saved_date") or (app.get("created_at") or "")[:10])
+        if day_key:
+            timeline_counts[day_key] = timeline_counts.get(day_key, 0) + 1
+
+    total = len(apps)
+    total_saved = status_counts["Saved"]
+    preparing = status_counts["Preparing Application"]
+    applied = status_counts["Applied"]
+    assessments = status_counts["Online Assessment"]
+    interviews = status_counts["Interview Scheduled"] + status_counts["Interview Completed"]
+    offers = status_counts["Offer Received"]
+    rejections = status_counts["Rejected"]
+    withdrawn = status_counts["Withdrawn"]
+
+    # Submitted = all stages beyond Saved & Preparing Application
+    total_applied = sum(
+        status_counts[s]
+        for s in (
+            "Applied",
+            "Online Assessment",
+            "Interview Scheduled",
+            "Interview Completed",
+            "Offer Received",
+            "Rejected",
+            "Withdrawn",
+        )
+    )
+    pending = applied + assessments + status_counts["Interview Scheduled"] + status_counts["Interview Completed"]
+
+    # Avoid misleading conversion rates when denominator < 3
+    sufficient_data = total_applied >= 3
+    offer_rate = round((offers / total_applied) * 100, 1) if sufficient_data else None
+    interview_rate = round(((interviews + offers) / total_applied) * 100, 1) if sufficient_data else None
+
+    # Upcoming events (always evaluated on all active user applications from today onwards)
+    cursor.execute("""
+        SELECT id, company, position, current_status, assessment_date, interview_date, follow_up_date, deadline
+        FROM applications
+        WHERE user_id = ? AND current_status NOT IN ('Rejected', 'Withdrawn')
+    """, (user_id,))
+    active_rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+
+    upcoming_assessments = sorted(
+        [
+            {"id": r["id"], "company": r["company"], "position": r["position"], "date": r["assessment_date"]}
+            for r in active_rows
+            if r.get("assessment_date") and r["assessment_date"] >= today_str
+        ],
+        key=lambda x: x["date"],
+    )
+    upcoming_interviews = sorted(
+        [
+            {"id": r["id"], "company": r["company"], "position": r["position"], "date": r["interview_date"]}
+            for r in active_rows
+            if r.get("interview_date") and r["interview_date"] >= today_str
+        ],
+        key=lambda x: x["date"],
+    )
+    upcoming_follow_ups = sorted(
+        [
+            {"id": r["id"], "company": r["company"], "position": r["position"], "date": r["follow_up_date"]}
+            for r in active_rows
+            if r.get("follow_up_date") and r["follow_up_date"] >= today_str
+        ],
+        key=lambda x: x["date"],
+    )
+
+    funnel = [
+        {"stage": "Tracked Total", "count": total},
+        {"stage": "Submitted (Applied+)", "count": total_applied},
+        {"stage": "Assessments", "count": assessments + interviews + offers},
+        {"stage": "Interviews", "count": interviews + offers},
+        {"stage": "Offers", "count": offers},
+    ]
+
+    applications_over_time = [
+        {"date": d, "count": timeline_counts[d]} for d in sorted(timeline_counts.keys())
+    ]
+
     return {
+        "window": window,
         "total": total,
-        "saved": saved,
-        "applied": applied,
-        "under_review": under_review,
-        "interviewing": interviewing,
-        "offer": offer,
-        "rejected": rejected,
-        "in_progress": in_progress,
-        "conversion_rate": conversion_rate,
-        "by_category": by_category
+        "total_saved": total_saved,
+        "preparing": preparing,
+        "total_applied": total_applied,
+        "assessments": assessments,
+        "interviews": interviews,
+        "offers": offers,
+        "rejections": rejections,
+        "withdrawn": withdrawn,
+        "pending": pending,
+        "sufficient_data_for_rates": sufficient_data,
+        "interview_rate": interview_rate,
+        "offer_rate": offer_rate,
+        "funnel": funnel,
+        "by_status": status_counts,
+        "by_source": by_source,
+        "by_employment_type": by_employment_type,
+        "applications_over_time": applications_over_time,
+        "upcoming_assessments": upcoming_assessments,
+        "upcoming_interviews": upcoming_interviews,
+        "upcoming_follow_ups": upcoming_follow_ups,
     }
+
+
+def log_audit_event(user_id, action: str, target_type: str = None, target_id: str = None, ip_address: str = None, details: str = None):
+    try:
+        conn = get_db()
+        conn.execute(
+            "INSERT INTO audit_logs (user_id, action, target_type, target_id, ip_address, details) VALUES (?, ?, ?, ?, ?, ?)",
+            (user_id, action, target_type, str(target_id) if target_id is not None else None, ip_address, details),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass
+
 
 if __name__ == "__main__":
     init_db()
-    print("Database initialized successfully!")
+    print("Database initialized and migrated successfully!")
