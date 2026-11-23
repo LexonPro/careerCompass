@@ -1,31 +1,234 @@
-from flask import Flask, render_template, request, jsonify, Response
-import database
-import parser_engine
-import ats_engine
-import ai_chatbot
-import os
 import csv
+from datetime import datetime
 import io
+import os
+import re
+
+from flask import Flask, jsonify, render_template, request, Response, session
+
+import ai_chatbot
+import ats_engine
+import auth
+import database
+import opportunity_aggregator
+import parser_engine
+import recommender
+import sync_service
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
+app.secret_key = auth.get_or_create_secret_key(os.path.dirname(__file__))
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB upload limit
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+if os.environ.get("CAREER_COMPASS_SECURE_COOKIES", "0") == "1":
+    app.config["SESSION_COOKIE_SECURE"] = True
 
-# Ensure SQLite DB is initialized on app startup
+# Ensure SQLite DB & migrations are initialized on startup
 database.init_db()
+
+
+@app.after_request
+def apply_security_and_cors_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+
+    allowed_raw = os.environ.get("CAREER_COMPASS_ALLOWED_ORIGINS", "").strip()
+    origin = request.headers.get("Origin", "")
+    if allowed_raw and origin:
+        allowed_origins = {o.strip() for o in allowed_raw.split(",") if o.strip()}
+        if origin in allowed_origins:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+            response.headers["Vary"] = "Origin"
+    return response
+
+
+@app.errorhandler(413)
+def handle_file_too_large(_err):
+    return jsonify({"status": "error", "message": "Uploaded file exceeds the 10MB size limit."}), 413
+
 
 @app.route("/")
 def index():
     return render_template("index.html")
+
+
+# ==========================================
+# AUTHENTICATION & USER PROFILE ROUTES
+# ==========================================
+
+@app.route("/api/auth/register", methods=["POST"])
+@auth.rate_limit("auth_register", limit=15, window_seconds=60)
+def register():
+    data = request.get_json(silent=True)
+    if request.is_json and data is None:
+        return jsonify({"status": "error", "message": "Invalid JSON payload."}), 400
+    data = data or {}
+
+    email = (data.get("email") or "").strip().lower()
+    full_name = (data.get("full_name") or "").strip()
+    password = data.get("password") or ""
+
+    err = auth.validate_registration(email, full_name, password)
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
+
+    if database.get_user_by_email(email):
+        return jsonify({"status": "error", "message": "An account with this email already exists."}), 409
+
+    user_id = database.create_user(email, full_name, auth.hash_password(password))
+    session.clear()
+    session["user_id"] = user_id
+    database.log_audit_event(user_id, "user_registered", "user", user_id, request.remote_addr)
+
+    user = database.get_user_by_id(user_id)
+    profile = database.get_user_profile(user_id)
+    return jsonify({"status": "success", "user": user, "profile": profile}), 201
+
+
+@app.route("/api/auth/login", methods=["POST"])
+@auth.rate_limit("auth_login", limit=20, window_seconds=60)
+def login():
+    data = request.get_json(silent=True)
+    if request.is_json and data is None:
+        return jsonify({"status": "error", "message": "Invalid JSON payload."}), 400
+    data = data or {}
+
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    if not email or not password:
+        return jsonify({"status": "error", "message": "Email and password are required."}), 400
+
+    user_row = database.get_user_by_email(email)
+    if not user_row or not auth.verify_password(user_row["password_hash"], password):
+        database.log_audit_event(None, "login_failed", "user", email, request.remote_addr)
+        return jsonify({"status": "error", "message": "Invalid email or password."}), 401
+
+    if not user_row.get("is_active", 1):
+        return jsonify({"status": "error", "message": "This account is inactive."}), 403
+
+    session.clear()
+    session["user_id"] = user_row["id"]
+    database.log_audit_event(user_row["id"], "login_success", "user", user_row["id"], request.remote_addr)
+
+    user = database.get_user_by_id(user_row["id"])
+    profile = database.get_user_profile(user_row["id"])
+    return jsonify({"status": "success", "user": user, "profile": profile}), 200
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def logout():
+    user = auth.get_current_user()
+    if user:
+        database.log_audit_event(user["id"], "logout", "user", user["id"], request.remote_addr)
+    session.clear()
+    return jsonify({"status": "success", "message": "Logged out successfully."}), 200
+
+
+@app.route("/api/auth/me", methods=["GET"])
+def auth_me():
+    user = auth.get_current_user()
+    if not user:
+        return jsonify({"status": "success", "authenticated": False, "user": None, "profile": None}), 200
+    profile = database.get_user_profile(user["id"])
+    return jsonify({"status": "success", "authenticated": True, "user": user, "profile": profile}), 200
+
+
+@app.route("/api/profile", methods=["GET"])
+@auth.login_required
+def get_profile():
+    user = auth.get_current_user()
+    profile = database.get_user_profile(user["id"])
+    return jsonify({"status": "success", "user": user, "profile": profile}), 200
+
+
+@app.route("/api/profile", methods=["PUT", "PATCH"])
+@auth.login_required
+def update_profile_route():
+    user = auth.get_current_user()
+    data = request.get_json(silent=True)
+    if request.is_json and data is None:
+        return jsonify({"status": "error", "message": "Invalid JSON payload."}), 400
+    if not isinstance(data, dict):
+        return jsonify({"status": "error", "message": "Request body must be a JSON object."}), 400
+
+    cleaned = {}
+    for list_field in (
+        "preferred_domains",
+        "preferred_roles",
+        "preferred_locations",
+        "preferred_work_modes",
+        "preferred_employment_types",
+        "resume_skills",
+    ):
+        if list_field in data:
+            val = data[list_field]
+            if not isinstance(val, list):
+                return jsonify({"status": "error", "message": f"{list_field} must be a list."}), 400
+            cleaned[list_field] = [str(x).strip() for x in val if str(x).strip()]
+
+    if "graduation_year" in data:
+        gy = data["graduation_year"]
+        if gy in (None, ""):
+            cleaned["graduation_year"] = None
+        else:
+            try:
+                gy_int = int(gy)
+                if gy_int < 1990 or gy_int > 2040:
+                    return jsonify({"status": "error", "message": "Graduation year must be between 1990 and 2040."}), 400
+                cleaned["graduation_year"] = gy_int
+            except (TypeError, ValueError):
+                return jsonify({"status": "error", "message": "Invalid graduation year."}), 400
+
+    if "experience_years" in data:
+        ey = data["experience_years"]
+        if ey in (None, ""):
+            cleaned["experience_years"] = 0.0
+        else:
+            try:
+                ey_float = float(ey)
+                if ey_float < 0 or ey_float > 60:
+                    return jsonify({"status": "error", "message": "Experience years must be between 0 and 60."}), 400
+                cleaned["experience_years"] = ey_float
+            except (TypeError, ValueError):
+                return jsonify({"status": "error", "message": "Invalid experience years."}), 400
+
+    if "experience_level" in data:
+        el = str(data["experience_level"] or "").strip()
+        allowed_exp = {"Fresher", "0-1 years", "1-2 years", "2-3 years", "3+ years"}
+        if el and el not in allowed_exp:
+            return jsonify({"status": "error", "message": f"Invalid experience level. Allowed: {', '.join(sorted(allowed_exp))}"}), 400
+        cleaned["experience_level"] = el or "Fresher"
+
+    if "full_name" in data:
+        fn = str(data["full_name"] or "").strip()
+        if len(fn) < 2 or len(fn) > 100:
+            return jsonify({"status": "error", "message": "Full name must be between 2 and 100 characters."}), 400
+        cleaned["full_name"] = fn
+
+    profile = database.update_user_profile(user["id"], cleaned)
+    updated_user = database.get_user_by_id(user["id"])
+    return jsonify({"status": "success", "user": updated_user, "profile": profile}), 200
+
+
+# ==========================================
+# EXISTING RESUME ANALYZER & CHATBOT ROUTES
+# ==========================================
 
 @app.route("/api/roles", methods=["GET"])
 def get_roles():
     roles = database.get_all_roles()
     return jsonify({"status": "success", "roles": roles})
 
+
 @app.route("/api/analyze", methods=["POST"])
 def analyze_resume():
     try:
         user_name = request.form.get("user_name", "Student User").strip() or "Student User"
-        target_role = request.form.get("target_role", "Data Engineer").strip()
+        target_role = request.form.get("target_role", "Data Engineer").strip() or "Data Engineer"
         custom_jd = request.form.get("custom_jd", "").strip()
         raw_text_input = request.form.get("resume_text", "").strip()
 
@@ -34,15 +237,18 @@ def analyze_resume():
 
         if "resume_file" in request.files and request.files["resume_file"].filename != "":
             file = request.files["resume_file"]
-            filename = file.filename
-            resume_text = parser_engine.extract_text_from_file(file)
+            filename = os.path.basename(file.filename or "uploaded_resume")
+            try:
+                resume_text = parser_engine.extract_text_from_file(file)
+            except ValueError as ve:
+                return jsonify({"status": "error", "message": str(ve)}), 400
         elif raw_text_input:
             resume_text = raw_text_input
         else:
-            return jsonify({"status": "error", "message": "Please upload a resume file (PDF/DOCX) or paste resume text."}), 400
+            return jsonify({"status": "error", "message": "Please upload a resume file (PDF/DOCX/TXT) or paste resume text."}), 400
 
         if not resume_text or len(resume_text.strip()) < 30:
-            return jsonify({"status": "error", "message": "Could not extract sufficient text from the resume."}), 400
+            return jsonify({"status": "error", "message": "Could not extract sufficient text from the resume (minimum 30 characters)."}), 400
 
         # 1. Parse Resume
         parsed_resume = parser_engine.parse_resume_text(resume_text)
@@ -52,10 +258,12 @@ def analyze_resume():
         # 2. Fetch Role Taxonomy
         taxonomy = database.get_role_taxonomy(target_role)
         if not taxonomy:
+            jd_skills = parser_engine.extract_skills(custom_jd) if custom_jd else []
+            core_skills = jd_skills[:10] if jd_skills else ["python", "sql", "git", "rest api", "html5", "javascript"]
             taxonomy = {
                 "role_name": target_role,
                 "description": custom_jd or "Custom Target Role",
-                "core_skills": ["python", "sql", "git", "rest api", "html5", "javascript"],
+                "core_skills": core_skills,
                 "optional_skills": ["docker", "aws", "postgresql"],
                 "recommended_projects": ["Full-Stack Web Application", "RESTful API Integration"],
                 "learning_roadmap": [
@@ -67,6 +275,40 @@ def analyze_resume():
 
         # 3. Evaluate ATS & ML Predictions
         evaluation = ats_engine.evaluate_resume_ats(parsed_resume, taxonomy, custom_jd)
+
+        response_data = {
+            "status": "success",
+            "candidate": {
+                "name": parsed_resume["candidate_name"],
+                "email": parsed_resume["email"],
+                "phone": parsed_resume["phone"],
+                "linkedin": parsed_resume["linkedin"],
+                "github": parsed_resume["github"],
+                "word_count": parsed_resume["word_count"],
+                "bullet_count": parsed_resume["bullet_count"],
+                "skills": parsed_resume["skills"],
+                "filename": filename
+            },
+            "target_role": target_role,
+            "role_description": taxonomy["description"],
+            "ats_score": evaluation["ats_score"],
+            "readiness_score": evaluation["readiness_score"],
+            "ml_prediction": evaluation.get("ml_prediction", {}),
+            "scorecard": evaluation["scorecard"],
+            "skill_gap": evaluation["skill_gap"],
+            "custom_jd_analysis": evaluation.get("custom_jd_analysis", {"has_custom_jd": False, "matched_skills": [], "missing_skills": []}),
+            "enhancements": evaluation["enhancements"],
+            "boost_keywords": evaluation["boost_keywords"],
+            "learning_roadmap": evaluation["learning_roadmap"],
+            "recommended_projects": evaluation["recommended_projects"]
+        }
+
+        current_user = auth.get_current_user()
+        uid = current_user["id"] if current_user else None
+
+        # Sync parsed skills into authenticated user's recommendation profile
+        if uid:
+            database.sync_resume_skills_to_profile(uid, parsed_resume["skills"], target_role)
 
         # 4. Save to Database
         scan_id = database.save_scan(
@@ -80,392 +322,609 @@ def analyze_resume():
                 "phone": parsed_resume["phone"],
                 "word_count": parsed_resume["word_count"],
                 "skills_count": len(parsed_resume["skills"]),
+                "skills": parsed_resume["skills"],
                 "filename": filename,
-                "ml_prediction": evaluation.get("ml_prediction", {})
-            }
-        )
-
-        response_data = {
-            "status": "success",
-            "scan_id": scan_id,
-            "candidate": {
-                "name": parsed_resume["candidate_name"],
-                "email": parsed_resume["email"],
-                "phone": parsed_resume["phone"],
-                "linkedin": parsed_resume["linkedin"],
-                "github": parsed_resume["github"],
-                "word_count": parsed_resume["word_count"],
-                "bullet_count": parsed_resume["bullet_count"],
-                "filename": filename
+                "ml_prediction": evaluation.get("ml_prediction", {}),
+                "analysis_result": response_data,
             },
-            "target_role": target_role,
-            "role_description": taxonomy["description"],
-            "ats_score": evaluation["ats_score"],
-            "readiness_score": evaluation["readiness_score"],
-            "ml_prediction": evaluation.get("ml_prediction", {}),
-            "scorecard": evaluation["scorecard"],
-            "skill_gap": evaluation["skill_gap"],
-            "enhancements": evaluation["enhancements"],
-            "boost_keywords": evaluation["boost_keywords"],
-            "learning_roadmap": evaluation["learning_roadmap"],
-            "recommended_projects": evaluation["recommended_projects"]
-        }
+            user_id=uid,
+        )
+        response_data["scan_id"] = scan_id
 
         return jsonify(response_data)
 
     except Exception as e:
-        import traceback
-        traceback.print_exc()
+        app.logger.error(f"Error analyzing resume: {e}", exc_info=True)
         return jsonify({"status": "error", "message": f"Server processing error: {str(e)}"}), 500
 
-@app.route("/api/chat", methods=["POST"])
-def chat():
-    data = request.get_json() or {}
-    user_query = data.get("query", "").strip()
-    target_role = data.get("target_role", "Data Engineer")
-    ats_score = data.get("ats_score", None)
-    missing_skills = data.get("missing_skills", [])
 
-    if not user_query:
+@app.route("/api/chat", methods=["POST"])
+@auth.rate_limit("ai_chat", limit=40, window_seconds=60)
+def chat():
+    data = request.get_json(silent=True)
+    if request.is_json and data is None:
+        return jsonify({"status": "error", "message": "Invalid JSON payload."}), 400
+    data = data or {}
+
+    raw_query = data.get("query", "")
+    if not isinstance(raw_query, str) or not raw_query.strip():
         return jsonify({"status": "error", "message": "Query cannot be empty."}), 400
 
-    reply = ai_chatbot.ask_ai_career_assistant(user_query, target_role, ats_score, missing_skills)
+    user_query = raw_query.strip()
+    target_role = data.get("target_role", "Data Engineer")
+    if not isinstance(target_role, str) or not target_role.strip():
+        target_role = "Data Engineer"
+    ats_score = data.get("ats_score", None)
+    missing_skills = data.get("missing_skills", [])
+    if not isinstance(missing_skills, list):
+        missing_skills = []
+    opportunity = data.get("opportunity", None)
+    if not isinstance(opportunity, dict):
+        opportunity = None
+
+    reply = ai_chatbot.ask_ai_career_assistant(
+        user_query, target_role, ats_score, missing_skills, opportunity=opportunity
+    )
     return jsonify({"status": "success", "reply": reply})
+
 
 @app.route("/api/history", methods=["GET"])
 def history():
-    scans = database.get_recent_scans(limit=15)
+    user = auth.get_current_user()
+    scans = database.get_recent_scans(limit=15, user_id=user["id"] if user else None)
     return jsonify({"status": "success", "scans": scans})
 
-# ==========================================
-# OPPORTUNITY RADAR API ROUTES & VALIDATION
-# ==========================================
-from urllib.parse import urlparse
-from datetime import datetime
-import re
 
-CATEGORIES = {'Job', 'Internship', 'Hackathon', 'Contest / Fellowship'}
-STATUSES = {'Saved', 'Applied', 'Under Review', 'Interviewing', 'Offer', 'Rejected'}
+@app.route("/api/history/<int:scan_id>", methods=["GET"])
+def get_history_item(scan_id):
+    user = auth.get_current_user()
+    scan = database.get_scan_by_id(scan_id, user_id=user["id"] if user else None)
+    if not scan:
+        return jsonify({"status": "error", "message": "Scan not found"}), 404
+    details = scan.get("details") or {}
+    report = details.get("analysis_result")
+    return jsonify({
+        "status": "success",
+        "scan": {
+            "id": scan["id"],
+            "user_name": scan["user_name"],
+            "target_role": scan["target_role"],
+            "ats_score": scan["ats_score"],
+            "readiness_score": scan["readiness_score"],
+            "timestamp": scan["timestamp"],
+            "has_full_report": isinstance(report, dict),
+            "report": report,
+        }
+    }), 200
 
-def validate_date(date_str, field_name):
-    if not date_str:
+
+@app.route("/api/history/<int:scan_id>", methods=["DELETE"])
+def delete_history_item(scan_id):
+    user = auth.get_current_user()
+    deleted = database.delete_scan(scan_id, user_id=user["id"] if user else None)
+    if not deleted:
+        return jsonify({"status": "error", "message": "Scan not found"}), 404
+    return jsonify({"status": "success", "message": "Scan deleted successfully"}), 200
+
+
+# ==========================================
+# OPPORTUNITY DISCOVERY & SYNC API ROUTES (STAGE 10)
+# ==========================================
+
+VALID_STIPEND_BRACKETS = {
+    "unpaid", "below_10000", "10000_20000", "20000_40000", "40000_60000", "above_60000", "not_disclosed"
+}
+VALID_EXPERIENCE_LEVELS = {"Fresher", "0-1 years", "1-2 years", "2-3 years", "3+ years", "Not specified"}
+VALID_POSTED_WINDOWS = {"24h", "3d", "7d", "15d", "30d", "any"}
+VALID_DEADLINE_WINDOWS = {"today", "3d", "7d", "15d", "none"}
+VALID_SORTS = {"latest", "oldest", "deadline", "highest_stipend", "relevant"}
+
+
+def _extract_multi_param(args, name: str) -> list[str]:
+    values = []
+    for raw in args.getlist(name):
+        for part in str(raw).split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned.lower() != "all":
+                values.append(cleaned)
+    return list(dict.fromkeys(values))
+
+
+def _parse_opportunity_filters(args):
+    filters = {}
+
+    filters["search"] = (args.get("search") or "").strip()
+
+    emp_types = _extract_multi_param(args, "employment_type")
+    for et in emp_types:
+        if et not in database.EMPLOYMENT_TYPES:
+            return None, f"Invalid employment_type '{et}'."
+    filters["employment_type"] = emp_types
+
+    work_modes = _extract_multi_param(args, "work_mode")
+    for wm in work_modes:
+        if wm not in database.WORK_MODES:
+            return None, f"Invalid work_mode '{wm}'."
+    filters["work_mode"] = work_modes
+
+    domains = _extract_multi_param(args, "domain")
+    for dom in domains:
+        if dom not in opportunity_aggregator.VALID_DOMAINS:
+            return None, f"Invalid domain '{dom}'."
+    filters["domain"] = domains
+
+    filters["location"] = _extract_multi_param(args, "location")
+
+    experiences = _extract_multi_param(args, "experience")
+    for ex in experiences:
+        if ex not in VALID_EXPERIENCE_LEVELS:
+            return None, f"Invalid experience filter '{ex}'."
+    filters["experience"] = experiences
+
+    filters["source"] = _extract_multi_param(args, "source")
+
+    brackets = _extract_multi_param(args, "stipend_bracket")
+    for br in brackets:
+        if br.lower() not in VALID_STIPEND_BRACKETS:
+            return None, f"Invalid stipend_bracket '{br}'."
+    filters["stipend_bracket"] = brackets
+
+    for num_field in ("stipend_min", "stipend_max"):
+        raw_num = (args.get(num_field) or "").strip()
+        if raw_num:
+            try:
+                val = int(raw_num)
+                if val < 0:
+                    return None, f"{num_field} must be non-negative."
+                filters[num_field] = val
+            except ValueError:
+                return None, f"{num_field} must be an integer."
+
+    posted_after = (args.get("posted_after") or "").strip()
+    if posted_after:
+        if posted_after.lower() not in VALID_POSTED_WINDOWS and not re.match(r"^\d{4}-\d{2}-\d{2}$", posted_after):
+            return None, "Invalid posted_after parameter."
+        filters["posted_after"] = posted_after
+
+    deadline_before = (args.get("deadline_before") or "").strip()
+    if deadline_before:
+        if deadline_before.lower() not in VALID_DEADLINE_WINDOWS and not re.match(r"^\d{4}-\d{2}-\d{2}$", deadline_before):
+            return None, "Invalid deadline_before parameter."
+        filters["deadline_before"] = deadline_before
+
+    sort = (args.get("sort") or "latest").strip().lower()
+    if sort not in VALID_SORTS:
+        return None, f"Invalid sort parameter '{sort}'."
+    filters["sort"] = sort
+
+    raw_page = (args.get("page") or "1").strip()
+    raw_page_size = (args.get("page_size") or "20").strip()
+    try:
+        page = int(raw_page)
+        page_size = int(raw_page_size)
+    except ValueError:
+        return None, "page and page_size must be integers."
+    if page < 1 or page_size < 1 or page_size > 100:
+        return None, "page must be >= 1 and page_size must be between 1 and 100."
+    filters["page"] = page
+    filters["page_size"] = page_size
+    filters["include_inactive"] = args.get("include_inactive", "0") == "1"
+
+    return filters, None
+
+
+@app.route("/api/opportunities", methods=["GET"])
+def list_opportunities_route():
+    filters, err = _parse_opportunity_filters(request.args)
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
+    result = database.query_opportunities(filters)
+    return jsonify({"status": "success", **result}), 200
+
+
+@app.route("/api/opportunities/search", methods=["GET"])
+def search_opportunities_route():
+    return list_opportunities_route()
+
+
+@app.route("/api/opportunities/latest", methods=["GET"])
+def latest_opportunities_route():
+    args = request.args.to_dict(flat=False)
+    args["sort"] = ["latest"]
+    from werkzeug.datastructures import MultiDict
+    filters, err = _parse_opportunity_filters(MultiDict(args))
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
+    result = database.query_opportunities(filters)
+    return jsonify({"status": "success", **result}), 200
+
+
+@app.route("/api/opportunities/sources", methods=["GET"])
+def opportunity_sources_route():
+    sources = database.get_opportunity_sources()
+    return jsonify({"status": "success", "sources": sources}), 200
+
+
+@app.route("/api/opportunities/recommended", methods=["GET"])
+def recommended_opportunities_route():
+    user = auth.get_current_user()
+    if user:
+        profile = database.get_user_profile(user["id"])
+    else:
+        # Guest preview uses latest anonymous resume scan skills/role if available
+        scans = database.get_recent_scans(limit=1, user_id=None)
+        profile = {}
+        if scans:
+            full_scan = database.get_scan_by_id(scans[0]["id"], user_id=None)
+            details = (full_scan or {}).get("details") or {}
+            profile = {
+                "resume_skills": details.get("skills") or ((details.get("analysis_result") or {}).get("candidate") or {}).get("skills") or [],
+                "preferred_roles": [scans[0]["target_role"]] if scans[0].get("target_role") else [],
+                "experience_level": "Fresher",
+            }
+    data = recommender.compute_recommendations(profile)
+    return jsonify({"status": "success", **data}), 200
+
+
+@app.route("/api/opportunities/<int:opp_id>", methods=["GET"])
+def get_discovered_opportunity_route(opp_id):
+    opp = database.get_discovered_opportunity_by_id(opp_id)
+    if not opp:
+        return jsonify({"status": "error", "message": "Opportunity not found."}), 404
+    return jsonify({"status": "success", "opportunity": opp}), 200
+
+
+@app.route("/api/opportunities/<int:opp_id>/report", methods=["POST"])
+def report_opportunity_route(opp_id):
+    opp = database.get_discovered_opportunity_by_id(opp_id)
+    if not opp:
+        return jsonify({"status": "error", "message": "Opportunity not found."}), 404
+    data = request.get_json(silent=True)
+    if request.is_json and data is None:
+        return jsonify({"status": "error", "message": "Invalid JSON payload."}), 400
+    data = data or {}
+    reason = (data.get("reason") or "").strip()
+    if not reason or len(reason) > 150:
+        return jsonify({"status": "error", "message": "Please provide a brief reason (1-150 chars)."}), 400
+    details = (data.get("details") or "").strip()[:1000]
+    user = auth.get_current_user()
+    report_id = database.report_opportunity(opp_id, user["id"] if user else None, reason, details)
+    return jsonify({"status": "success", "report_id": report_id, "message": "Report submitted. Thank you for helping verify listings."}), 201
+
+
+@app.route("/api/opportunities/sync", methods=["POST"])
+@auth.rate_limit("opp_sync", limit=10, window_seconds=60)
+def sync_all_opportunities_route():
+    user = auth.get_current_user()
+    result = sync_service.sync_all_sources()
+    if result.get("status") == "busy":
+        return jsonify({"status": "error", "message": result["message"]}), 409
+    database.log_audit_event(user["id"] if user else None, "sync_all", "sync", "all", request.remote_addr)
+    return jsonify({"status": "success", **result}), 200
+
+
+@app.route("/api/opportunities/sync/<source_id>", methods=["POST"])
+@auth.rate_limit("opp_sync_one", limit=20, window_seconds=60)
+def sync_single_opportunity_source_route(source_id):
+    user = auth.get_current_user()
+    result = sync_service.sync_source(source_id)
+    if result.get("status") == "not_found":
+        return jsonify({"status": "error", "message": "Unknown source ID."}), 404
+    opportunity_aggregator.refresh_freshness_and_expirations()
+    database.log_audit_event(user["id"] if user else None, "sync_source", "source", source_id, request.remote_addr)
+    return jsonify({"status": "success", "result": result}), 200
+
+
+@app.route("/api/opportunities/sync/status", methods=["GET"])
+def sync_status_route():
+    status = database.get_sync_status()
+    return jsonify({"status": "success", **status}), 200
+
+
+# ==========================================
+# USER APPLICATIONS & ANALYTICS ROUTES (STAGE 6, 7, 10)
+# ==========================================
+
+def _validate_date_optional(val, field_name):
+    if val in (None, ""):
         return None, None
-    if not isinstance(date_str, str):
+    if not isinstance(val, str):
         return None, f"Invalid format for {field_name}"
-    date_str = date_str.strip()
-    if not date_str:
+    val = val.strip()
+    if not val:
         return None, None
-    if not re.match(r'^\d{4}-\d{2}-\d{2}$', date_str):
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", val):
         return None, f"{field_name} must be in YYYY-MM-DD format"
     try:
-        dt = datetime.strptime(date_str, "%Y-%m-%d")
+        dt = datetime.strptime(val, "%Y-%m-%d")
         return dt.strftime("%Y-%m-%d"), None
     except ValueError:
         return None, f"{field_name} is not a valid calendar date"
 
-def validate_opportunity_payload(data, is_create=True, existing_opp=None):
+
+def _validate_application_payload(data: dict, is_create: bool = True, existing_app: dict = None):
     if not isinstance(data, dict):
-        return None, "Request body must be a JSON object"
-        
+        return None, "Request body must be a JSON object."
+
     cleaned = {}
-    
-    # Title
-    if is_create or "title" in data:
-        raw_title = data.get("title", "")
-        if not isinstance(raw_title, str) or not raw_title.strip():
-            return None, "Title is required"
-        title = raw_title.strip()
-        if len(title) > 150:
-            return None, "Title must not exceed 150 characters"
-        cleaned["title"] = title
 
-    # Company
+    # Optional link to discovered opportunity
+    if "opportunity_id" in data and data["opportunity_id"] not in (None, ""):
+        try:
+            opp_id = int(data["opportunity_id"])
+            opp = database.get_discovered_opportunity_by_id(opp_id)
+            if not opp:
+                return None, "Referenced opportunity does not exist."
+            cleaned["opportunity_id"] = opp_id
+            if is_create:
+                cleaned.setdefault("company", opp["company_name"])
+                cleaned.setdefault("position", opp["title"])
+                cleaned.setdefault("original_platform", opp["source_name"])
+                cleaned.setdefault("employment_type", opp["employment_type"])
+                cleaned.setdefault("work_mode", opp["work_mode"])
+                cleaned.setdefault("location", opp["location"])
+                cleaned.setdefault("application_url", opp["application_url"])
+                cleaned.setdefault("original_listing_url", opp["original_listing_url"])
+                if opp.get("deadline"):
+                    cleaned.setdefault("deadline", opp["deadline"])
+        except (TypeError, ValueError):
+            return None, "opportunity_id must be an integer."
+
     if is_create or "company" in data:
-        raw_company = data.get("company", "")
-        if not isinstance(raw_company, str) or not raw_company.strip():
-            return None, "Company is required"
-        company = raw_company.strip()
-        if len(company) > 100:
-            return None, "Company must not exceed 100 characters"
-        cleaned["company"] = company
+        company = data.get("company") if "company" in data else cleaned.get("company", "")
+        if not isinstance(company, str) or not company.strip():
+            return None, "Company is required."
+        if len(company.strip()) > 120:
+            return None, "Company must not exceed 120 characters."
+        cleaned["company"] = company.strip()
 
-    # Category
-    if is_create or "category" in data:
-        raw_category = data.get("category", "")
-        if not isinstance(raw_category, str) or not raw_category.strip():
-            return None, "Category is required"
-        category = raw_category.strip()
-        if category not in CATEGORIES:
-            return None, f"Invalid category. Must be one of: {', '.join(sorted(CATEGORIES))}"
-        cleaned["category"] = category
+    if is_create or "position" in data:
+        position = data.get("position") if "position" in data else cleaned.get("position", "")
+        if not isinstance(position, str) or not position.strip():
+            return None, "Position is required."
+        if len(position.strip()) > 200:
+            return None, "Position must not exceed 200 characters."
+        cleaned["position"] = position.strip()
 
-    # Platform (optional)
-    if "platform" in data:
-        raw_platform = data.get("platform")
-        if raw_platform is None:
-            cleaned["platform"] = "Direct"
-        elif not isinstance(raw_platform, str):
-            return None, "Platform must be a string"
-        else:
-            platform = raw_platform.strip() or "Direct"
-            if len(platform) > 50:
-                return None, "Platform must not exceed 50 characters"
-            cleaned["platform"] = platform
-    elif is_create:
-        cleaned["platform"] = "Direct"
+    if "original_platform" in data:
+        plat = str(data.get("original_platform") or "Direct").strip() or "Direct"
+        if len(plat) > 80:
+            return None, "Platform must not exceed 80 characters."
+        cleaned["original_platform"] = plat
 
-    # Status (optional on create, defaults to Applied)
-    if "status" in data:
-        raw_status = data.get("status")
-        if raw_status is None:
-            cleaned["status"] = "Applied"
-        elif not isinstance(raw_status, str):
-            return None, "Status must be a string"
-        else:
-            status = raw_status.strip() or "Applied"
-            if status not in STATUSES:
-                return None, f"Invalid status. Must be one of: {', '.join(sorted(STATUSES))}"
-            cleaned["status"] = status
-    elif is_create:
-        cleaned["status"] = "Applied"
+    if "employment_type" in data:
+        et = str(data.get("employment_type") or "Unknown").strip()
+        if et not in database.EMPLOYMENT_TYPES:
+            return None, "Invalid employment_type."
+        cleaned["employment_type"] = et
 
-    # Notes (optional)
-    if "notes" in data:
-        raw_notes = data.get("notes")
-        if raw_notes is None or raw_notes == "":
-            cleaned["notes"] = None
-        elif not isinstance(raw_notes, str):
-            return None, "Notes must be a string"
-        else:
-            if len(raw_notes) > 2000:
-                return None, "Notes must not exceed 2000 characters"
-            cleaned["notes"] = raw_notes
+    if "work_mode" in data:
+        wm = str(data.get("work_mode") or "Not specified").strip()
+        if wm not in database.WORK_MODES:
+            return None, "Invalid work_mode."
+        cleaned["work_mode"] = wm
 
-    # Opportunity URL (optional)
-    if "opportunity_url" in data:
-        raw_url = data.get("opportunity_url")
-        if raw_url is None or raw_url == "":
-            cleaned["opportunity_url"] = None
-        elif not isinstance(raw_url, str):
-            return None, "Opportunity URL must be a string"
-        else:
-            url = raw_url.strip()
-            if not url:
-                cleaned["opportunity_url"] = None
+    if "location" in data:
+        cleaned["location"] = str(data.get("location") or "").strip()[:150]
+
+    for url_field in ("application_url", "original_listing_url"):
+        if url_field in data:
+            raw_url = data.get(url_field)
+            if raw_url in (None, ""):
+                cleaned[url_field] = None
+            elif not auth.is_safe_http_url(raw_url):
+                return None, f"{url_field} must be a valid http or https URL."
             else:
-                if len(url) > 500:
-                    return None, "Opportunity URL must not exceed 500 characters"
-                parsed = urlparse(url)
-                if parsed.scheme not in ('http', 'https') or not parsed.netloc:
-                    return None, "Opportunity URL must have a valid http or https scheme and host"
-                cleaned["opportunity_url"] = url
+                cleaned[url_field] = raw_url.strip()
 
-    # Dates
-    for field in ("applied_date", "deadline", "interview_date"):
-        if field in data:
-            val, err = validate_date(data.get(field), field)
+    if "current_status" in data:
+        st = str(data.get("current_status") or "").strip()
+        if st not in database.APPLICATION_STATUSES:
+            return None, f"Invalid status. Must be one of: {', '.join(database.APPLICATION_STATUSES)}"
+        cleaned["current_status"] = st
+    elif is_create:
+        cleaned["current_status"] = "Saved"
+
+    for date_field in ("saved_date", "applied_date", "deadline", "assessment_date", "interview_date", "follow_up_date"):
+        if date_field in data:
+            parsed_d, err = _validate_date_optional(data.get(date_field), date_field)
             if err:
                 return None, err
-            cleaned[field] = val
+            cleaned[date_field] = parsed_d
 
-    # Cross-check applied_date and deadline
-    eff_applied = cleaned.get("applied_date")
-    if eff_applied is None and existing_opp and "applied_date" not in cleaned:
-        eff_applied = existing_opp.get("applied_date")
+    eff_applied = cleaned.get("applied_date") if "applied_date" in cleaned else (existing_app or {}).get("applied_date")
+    eff_deadline = cleaned.get("deadline") if "deadline" in cleaned else (existing_app or {}).get("deadline")
+    if eff_applied and eff_deadline and eff_deadline < eff_applied:
+        return None, "Deadline cannot be earlier than applied date."
 
-    eff_deadline = cleaned.get("deadline")
-    if eff_deadline is None and existing_opp and "deadline" not in cleaned:
-        eff_deadline = existing_opp.get("deadline")
-
-    if eff_applied and eff_deadline:
-        if eff_deadline < eff_applied:
-            return None, "Deadline cannot be earlier than applied date"
+    for text_field, max_len in (
+        ("notes", 3000),
+        ("recruiter_name", 120),
+        ("recruiter_email", 150),
+        ("recruiter_notes", 1500),
+        ("offer_details", 1500),
+        ("status_note", 500),
+    ):
+        if text_field in data:
+            val = data.get(text_field)
+            if val in (None, ""):
+                cleaned[text_field] = None
+            elif not isinstance(val, str):
+                return None, f"{text_field} must be a string."
+            elif len(val) > max_len:
+                return None, f"{text_field} must not exceed {max_len} characters."
+            else:
+                cleaned[text_field] = val.strip() or None
 
     return cleaned, None
 
-@app.route("/api/opportunities", methods=["GET"])
-def get_opportunities():
-    try:
-        category = request.args.get("category", "").strip() or None
-        status = request.args.get("status", "").strip() or None
-        search = request.args.get("search", "").strip() or None
-        sort = request.args.get("sort", "updated").strip() or "updated"
-        
-        if category in ("All", ""):
-            category = None
-        if status in ("All", ""):
-            status = None
-            
-        opps = database.get_all_opportunities(category=category, status=status, search=search, sort=sort)
-        return jsonify({
-            "status": "success",
-            "count": len(opps),
-            "opportunities": opps
-        }), 200
-    except Exception as e:
-        app.logger.error(f"Error fetching opportunities: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
 
-@app.route("/api/opportunities/export", methods=["GET"])
-def export_opportunities_csv():
-    try:
-        category = request.args.get("category", "").strip() or None
-        status = request.args.get("status", "").strip() or None
-        search = request.args.get("search", "").strip() or None
-        sort = request.args.get("sort", "updated").strip() or "updated"
+def _sanitize_csv_cell(value):
+    if value is None:
+        return ""
+    text = str(value)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
 
-        if category in ("All", ""):
-            category = None
-        if status in ("All", ""):
-            status = None
 
-        opps = database.get_all_opportunities(category=category, status=status, search=search, sort=sort)
+@app.route("/api/applications", methods=["GET"])
+@auth.login_required
+def list_applications_route():
+    user = auth.get_current_user()
+    filters = {
+        "status": request.args.get("status", "All").strip() or "All",
+        "employment_type": request.args.get("employment_type", "All").strip() or "All",
+        "work_mode": request.args.get("work_mode", "All").strip() or "All",
+        "search": request.args.get("search", "").strip(),
+        "sort": request.args.get("sort", "updated").strip() or "updated",
+    }
+    apps = database.get_applications(user["id"], filters)
+    return jsonify({"status": "success", "count": len(apps), "applications": apps}), 200
 
-        si = io.StringIO()
-        si.write('\ufeff')  # UTF-8 BOM for Microsoft Excel compatibility
-        writer = csv.writer(si)
 
-        headers = [
-            "ID",
-            "Role / Title",
-            "Company / Organization",
-            "Category",
-            "Platform",
-            "Status",
-            "Applied Date",
-            "Deadline",
-            "Interview Date",
-            "Opportunity URL",
-            "Notes",
-            "Updated At"
-        ]
-        writer.writerow(headers)
+@app.route("/api/applications", methods=["POST"])
+@auth.login_required
+def create_application_route():
+    user = auth.get_current_user()
+    data = request.get_json(silent=True)
+    if request.is_json and data is None:
+        return jsonify({"status": "error", "message": "Invalid JSON payload."}), 400
+    data = data or {}
 
-        for opp in opps:
-            writer.writerow([
-                opp.get("id") or "",
-                opp.get("title") or "",
-                opp.get("company") or "",
-                opp.get("category") or "",
-                opp.get("platform") or "",
-                opp.get("status") or "",
-                opp.get("applied_date") or "",
-                opp.get("deadline") or "",
-                opp.get("interview_date") or "",
-                opp.get("opportunity_url") or "",
-                opp.get("notes") or "",
-                opp.get("updated_at") or ""
-            ])
+    cleaned, err = _validate_application_payload(data, is_create=True)
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
 
-        return Response(
-            si.getvalue(),
-            mimetype="text/csv",
-            headers={
-                "Content-Disposition": "attachment; filename=career_compass_opportunities.csv",
-                "Content-Type": "text/csv; charset=utf-8"
-            }
-        )
-    except Exception as e:
-        app.logger.error(f"Error exporting opportunities CSV: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
+    app_id = database.create_application(user["id"], cleaned)
+    created = database.get_application_by_id(user["id"], app_id)
+    database.log_audit_event(user["id"], "application_created", "application", app_id, request.remote_addr)
+    return jsonify({"status": "success", "id": app_id, "application": created, "message": "Application saved."}), 201
 
-@app.route("/api/opportunities", methods=["POST"])
-def add_opportunity():
-    try:
-        data = request.get_json(silent=True)
-        if data is None:
-            data = request.form.to_dict()
-        
-        cleaned, err = validate_opportunity_payload(data, is_create=True)
-        if err:
-            return jsonify({"status": "error", "message": err}), 400
-            
-        opp_id = database.create_opportunity(cleaned)
-        return jsonify({
-            "status": "success",
-            "id": opp_id,
-            "message": "Opportunity added successfully"
-        }), 201
-    except Exception as e:
-        app.logger.error(f"Error adding opportunity: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
 
-@app.route("/api/opportunities/<int:opp_id>", methods=["GET"])
-def get_opportunity(opp_id):
-    try:
-        opp = database.get_opportunity_by_id(opp_id)
-        if not opp:
-            return jsonify({"status": "error", "message": "Opportunity not found"}), 404
-        return jsonify({"status": "success", "opportunity": opp}), 200
-    except Exception as e:
-        app.logger.error(f"Error getting opportunity {opp_id}: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
+@app.route("/api/applications/<int:app_id>", methods=["GET"])
+@auth.login_required
+def get_application_route(app_id):
+    user = auth.get_current_user()
+    item = database.get_application_by_id(user["id"], app_id)
+    if not item:
+        return jsonify({"status": "error", "message": "Application not found."}), 404
+    return jsonify({"status": "success", "application": item}), 200
 
-@app.route("/api/opportunities/<int:opp_id>", methods=["PUT"])
-def update_opportunity_route(opp_id):
-    try:
-        opp = database.get_opportunity_by_id(opp_id)
-        if not opp:
-            return jsonify({"status": "error", "message": "Opportunity not found"}), 404
-            
-        data = request.get_json(silent=True)
-        if data is None:
-            data = request.form.to_dict()
-            
-        cleaned, err = validate_opportunity_payload(data, is_create=False, existing_opp=opp)
-        if err:
-            return jsonify({"status": "error", "message": err}), 400
-            
-        database.update_opportunity(opp_id, cleaned)
-        return jsonify({"status": "success", "message": "Opportunity updated successfully"}), 200
-    except Exception as e:
-        app.logger.error(f"Error updating opportunity {opp_id}: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
 
-@app.route("/api/opportunities/<int:opp_id>/status", methods=["PUT"])
-def update_opportunity_status_route(opp_id):
-    try:
-        opp = database.get_opportunity_by_id(opp_id)
-        if not opp:
-            return jsonify({"status": "error", "message": "Opportunity not found"}), 404
-            
-        data = request.get_json(silent=True) or {}
-        status = data.get("status")
-        if not status or not isinstance(status, str):
-            return jsonify({"status": "error", "message": "Status is required"}), 400
-            
-        status = status.strip()
-        if status not in STATUSES:
-            return jsonify({"status": "error", "message": f"Invalid status value. Must be one of: {', '.join(sorted(STATUSES))}"}), 400
-            
-        database.update_opportunity_status(opp_id, status)
-        return jsonify({"status": "success", "message": "Status updated successfully"}), 200
-    except Exception as e:
-        app.logger.error(f"Error updating opportunity status {opp_id}: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
+@app.route("/api/applications/<int:app_id>", methods=["PATCH", "PUT"])
+@auth.login_required
+def update_application_route(app_id):
+    user = auth.get_current_user()
+    existing = database.get_application_by_id(user["id"], app_id)
+    if not existing:
+        return jsonify({"status": "error", "message": "Application not found."}), 404
 
-@app.route("/api/opportunities/<int:opp_id>", methods=["DELETE"])
-def delete_opportunity_route(opp_id):
-    try:
-        opp = database.get_opportunity_by_id(opp_id)
-        if not opp:
-            return jsonify({"status": "error", "message": "Opportunity not found"}), 404
-            
-        database.delete_opportunity(opp_id)
-        return jsonify({"status": "success", "message": "Opportunity deleted successfully"}), 200
-    except Exception as e:
-        app.logger.error(f"Error deleting opportunity {opp_id}: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
+    data = request.get_json(silent=True)
+    if request.is_json and data is None:
+        return jsonify({"status": "error", "message": "Invalid JSON payload."}), 400
+    data = data or {}
 
-@app.route("/api/opportunities/stats", methods=["GET"])
-def get_opportunity_stats_route():
-    try:
-        stats = database.get_opportunity_stats()
-        return jsonify({"status": "success", "stats": stats}), 200
-    except Exception as e:
-        app.logger.error(f"Error getting opportunity stats: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": "Internal server error"}), 500
+    cleaned, err = _validate_application_payload(data, is_create=False, existing_app=existing)
+    if err:
+        return jsonify({"status": "error", "message": err}), 400
+    if not cleaned:
+        return jsonify({"status": "error", "message": "No valid fields provided to update."}), 400
+
+    database.update_application(user["id"], app_id, cleaned)
+    updated = database.get_application_by_id(user["id"], app_id)
+    database.log_audit_event(user["id"], "application_updated", "application", app_id, request.remote_addr)
+    return jsonify({"status": "success", "application": updated, "message": "Application updated."}), 200
+
+
+@app.route("/api/applications/<int:app_id>", methods=["DELETE"])
+@auth.login_required
+def delete_application_route(app_id):
+    user = auth.get_current_user()
+    deleted = database.delete_application(user["id"], app_id)
+    if not deleted:
+        return jsonify({"status": "error", "message": "Application not found."}), 404
+    database.log_audit_event(user["id"], "application_deleted", "application", app_id, request.remote_addr)
+    return jsonify({"status": "success", "message": "Application deleted."}), 200
+
+
+@app.route("/api/applications/<int:app_id>/history", methods=["GET"])
+@auth.login_required
+def application_history_route(app_id):
+    user = auth.get_current_user()
+    hist = database.get_application_history(user["id"], app_id)
+    if hist is None:
+        return jsonify({"status": "error", "message": "Application not found."}), 404
+    return jsonify({"status": "success", "history": hist}), 200
+
+
+@app.route("/api/applications/analytics", methods=["GET"])
+@auth.login_required
+def application_analytics_route():
+    user = auth.get_current_user()
+    window = (request.args.get("window") or "all").strip().lower()
+    if window not in ("7d", "30d", "90d", "all"):
+        return jsonify({"status": "error", "message": "window must be one of: 7d, 30d, 90d, all"}), 400
+    analytics = database.get_application_analytics(user["id"], window=window)
+    return jsonify({"status": "success", "analytics": analytics}), 200
+
+
+@app.route("/api/applications/export", methods=["GET"])
+@auth.login_required
+def export_applications_csv():
+    user = auth.get_current_user()
+    filters = {
+        "status": request.args.get("status", "All").strip() or "All",
+        "employment_type": request.args.get("employment_type", "All").strip() or "All",
+        "work_mode": request.args.get("work_mode", "All").strip() or "All",
+        "search": request.args.get("search", "").strip(),
+        "sort": request.args.get("sort", "updated").strip() or "updated",
+    }
+    apps = database.get_applications(user["id"], filters)
+
+    si = io.StringIO()
+    si.write("\ufeff")
+    writer = csv.writer(si)
+    writer.writerow([
+        "ID", "Company", "Position", "Source / Platform", "Employment Type", "Work Mode",
+        "Location", "Status", "Saved Date", "Applied Date", "Deadline", "Assessment Date",
+        "Interview Date", "Follow-up Date", "Application URL", "Notes", "Updated At",
+    ])
+    for item in apps:
+        writer.writerow([
+            item.get("id") or "",
+            _sanitize_csv_cell(item.get("company")),
+            _sanitize_csv_cell(item.get("position")),
+            _sanitize_csv_cell(item.get("original_platform")),
+            _sanitize_csv_cell(item.get("employment_type")),
+            _sanitize_csv_cell(item.get("work_mode")),
+            _sanitize_csv_cell(item.get("location")),
+            _sanitize_csv_cell(item.get("current_status")),
+            _sanitize_csv_cell(item.get("saved_date")),
+            _sanitize_csv_cell(item.get("applied_date")),
+            _sanitize_csv_cell(item.get("deadline")),
+            _sanitize_csv_cell(item.get("assessment_date")),
+            _sanitize_csv_cell(item.get("interview_date")),
+            _sanitize_csv_cell(item.get("follow_up_date")),
+            _sanitize_csv_cell(item.get("application_url")),
+            _sanitize_csv_cell(item.get("notes")),
+            _sanitize_csv_cell(item.get("updated_at")),
+        ])
+
+    return Response(
+        si.getvalue(),
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=career_compass_applications.csv",
+            "Content-Type": "text/csv; charset=utf-8",
+        },
+    )
+
 
 if __name__ == "__main__":
-    print("Starting Career Compass Server on http://127.0.0.1:5000 ...")
-    app.run(debug=True, host="127.0.0.1", port=5000)
+    port = int(os.environ.get("PORT", 5000))
+    debug = os.environ.get("FLASK_DEBUG", "1") == "1"
+    if not debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        sync_service.start_background_scheduler()
+    print(f"Starting Career Compass Server on http://127.0.0.1:{port} ...")
+    app.run(debug=debug, host="127.0.0.1", port=port)
