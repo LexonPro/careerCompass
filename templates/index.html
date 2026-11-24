@@ -1,499 +1,1218 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Career Compass — AI Resume Analyzer & Guidance</title>
-    <!-- Google Fonts & FontAwesome -->
+    <title>Career Compass — Resume Audit, Opportunity Discovery &amp; Application Tracker</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2334d399' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpolygon points='16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
 
-    <!-- Header Navbar -->
-    <nav class="navbar">
-        <div class="brand-logo">
-            <i class="fa-solid fa-compass"></i>
-            <span>CAREER COMPASS</span>
-        </div>
-        <div class="academic-badge">
-            <i class="fa-solid fa-graduation-cap"></i>
-            <span>B.Tech CSE (Data Science) 2026 | G. L. Bajaj Institute</span>
-        </div>
-    </nav>
+    <div class="app-shell">
+        <!-- Mobile Sidebar Backdrop -->
+        <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
 
-    <!-- Main Content Container -->
-    <div class="container">
-        
-        <!-- Navigation Tabs -->
-        <div class="tabs-container" role="tablist" aria-label="Main Navigation">
-            <button role="tab" aria-selected="true" aria-controls="panel-analyzer" id="tab-analyzer" class="tab-btn active" tabindex="0">
-                Resume & ATS Analyzer
-            </button>
-            <button role="tab" aria-selected="false" aria-controls="panel-radar" id="tab-radar" class="tab-btn" tabindex="-1">
-                Opportunity Radar
-            </button>
-        </div>
+        <!-- Left App Sidebar -->
+        <aside id="appSidebar" class="app-sidebar" aria-label="Workspace Sidebar">
+            <div class="sidebar-brand">
+                <span class="brand-mark" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+                </span>
+                <span class="brand-name">Career Compass</span>
+                <button type="button" id="sidebarCloseBtn" class="icon-btn mobile-only" aria-label="Close navigation">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
 
-        <!-- Tab Panel 1: Resume & ATS Analyzer -->
-        <div id="panel-analyzer" role="tabpanel" aria-labelledby="tab-analyzer">
-            <!-- Hero Section -->
-            <header class="hero-section">
-                <h1 class="hero-title">AI-Powered Career Guidance & <span>Resume Analyzer</span></h1>
-                <p class="hero-subtitle">
-                    Automated ATS scoring, machine learning role classification, skill gap detection, and personalized learning roadmaps for engineering graduates.
-                </p>
+            <div class="sidebar-section-label">Workspace</div>
+            <nav class="sidebar-nav tabs-container" role="tablist" aria-label="Main Navigation" aria-orientation="vertical">
+                <button type="button" role="tab" aria-selected="true" aria-controls="panel-dashboard" id="tab-dashboard" class="nav-item tab-btn active" tabindex="0">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg></span>
+                    <span>Overview</span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" aria-controls="panel-analyzer" id="tab-analyzer" class="nav-item tab-btn" tabindex="-1">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg></span>
+                    <span>Resume Analyzer</span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" aria-controls="panel-explore" id="tab-explore" class="nav-item tab-btn" tabindex="-1">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
+                    <span>Explore Opportunities</span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" aria-controls="panel-applications" id="tab-applications" class="nav-item tab-btn" tabindex="-1">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/></svg></span>
+                    <span>My Applications</span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" aria-controls="panel-analytics" id="tab-analytics" class="nav-item tab-btn" tabindex="-1">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></span>
+                    <span>Analytics</span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" aria-controls="panel-profile" id="tab-profile" class="nav-item tab-btn" tabindex="-1">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></span>
+                    <span>Preferences</span>
+                </button>
+            </nav>
+
+            <div class="sidebar-footer">
+                <button type="button" class="nav-item mentor-trigger-btn" id="chatToggle" aria-label="Open Career Mentor" aria-expanded="false" aria-controls="chatBox">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span>
+                    <span>Career Mentor</span>
+                </button>
+
+                <button type="button" class="nav-item" id="themeToggleBtn" aria-label="Switch theme">
+                    <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg></span>
+                    <span id="themeToggleLabel">Light appearance</span>
+                </button>
+
+                <div class="sidebar-cohort">B.Tech CSE · Data Science 2026</div>
+            </div>
+        </aside>
+
+        <!-- Main Workspace Column -->
+        <div class="app-main">
+            <!-- Quiet Top Utility Header -->
+            <header class="topbar">
+                <div class="topbar-left">
+                    <button type="button" id="sidebarOpenBtn" class="icon-btn mobile-only" aria-label="Open navigation">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+                    </button>
+                    <span class="topbar-context" id="topbarContextTitle">Overview</span>
+                </div>
+                <div class="topbar-right">
+                    <div id="authHeaderControls" class="auth-header-controls">
+                        <button type="button" class="btn-ghost btn-sm" id="headerSignInBtn">Sign in</button>
+                        <button type="button" class="btn-primary btn-sm" id="headerRegisterBtn">Create account</button>
+                    </div>
+                    <div id="authUserControls" class="auth-header-controls" hidden>
+                        <span class="user-meta" id="headerUserBadge">
+                            <span class="status-dot" aria-hidden="true"></span>
+                            <span id="headerUserName">User</span>
+                        </span>
+                        <button type="button" class="btn-ghost btn-sm" id="headerLogoutBtn">Sign out</button>
+                    </div>
+                </div>
             </header>
 
-            <!-- Form Ingestion Card -->
-            <div class="glass-card">
-            <form id="analyzeForm" enctype="multipart/form-data">
-                <div class="form-grid">
-                    
-                    <div class="form-group">
-                        <label class="form-label"><i class="fa-solid fa-user"></i> Candidate Name</label>
-                        <input type="text" id="userName" name="user_name" class="form-input" placeholder="e.g. Shikhar Maurya" required>
+            <!-- Main Content Container -->
+            <main class="container">
+
+                <!-- Tab Panel 0: Overview Dashboard -->
+                <div id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
+                    <div class="section-header">
+                        <div>
+                            <h1 class="section-title">Overview</h1>
+                            <p class="section-subtitle">Resume readiness, active discovered openings, and application status</p>
+                        </div>
+                        <div class="section-header-actions">
+                            <button type="button" class="btn-secondary btn-sm" id="dashGoAnalyzerBtn">Analyze resume</button>
+                            <button type="button" class="btn-primary btn-sm" id="dashGoExploreBtn">Explore opportunities</button>
+                        </div>
                     </div>
 
-                    <div class="form-group">
-                        <label class="form-label"><i class="fa-solid fa-bullseye"></i> Target Career Goal</label>
-                        <select id="targetRole" name="target_role" class="form-select" required>
-                            <option value="Data Engineer" selected>Data Engineer</option>
-                            <option value="Software Development Engineer (SDE)">Software Development Engineer (SDE)</option>
-                            <option value="Full Stack Developer">Full Stack Developer</option>
-                            <option value="Data Scientist">Data Scientist</option>
-                            <option value="AI/ML Engineer">AI/ML Engineer</option>
-                            <option value="DevOps Engineer">DevOps Engineer</option>
-                        </select>
+                    <div class="kpi-grid" id="overviewKpiGrid">
+                        <div class="kpi-card">
+                            <div class="kpi-label">Latest ATS score</div>
+                            <div class="kpi-number tabular" id="ovAtsVal">—</div>
+                            <div class="kpi-subtext" id="ovAtsSub">Run Resume Analyzer to benchmark</div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label">Active listings</div>
+                            <div class="kpi-number tabular" id="ovOppCountVal">0</div>
+                            <div class="kpi-subtext" id="ovSyncSub">Sync live sources in Explore</div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label">Tracked applications</div>
+                            <div class="kpi-number tabular" id="ovAppCountVal">0</div>
+                            <div class="kpi-subtext" id="ovAppSub">Sign in to manage applications</div>
+                        </div>
+                        <div class="kpi-card">
+                            <div class="kpi-label">Upcoming events</div>
+                            <div class="kpi-number tabular" id="ovUpcomingVal">0</div>
+                            <div class="kpi-subtext" id="ovUpcomingSub">Scheduled interviews and assessments</div>
+                        </div>
                     </div>
 
-                </div>
+                    <div class="overview-asymmetric-grid">
+                        <div class="surface-card">
+                            <div class="label-row card-head-row">
+                                <h2 class="card-title">Estimated role matches</h2>
+                                <button type="button" class="btn-link" id="ovViewAllExploreBtn">Browse all</button>
+                            </div>
+                            <div id="ovRecommendedPreview" class="compact-list">
+                                <div class="empty-inline">Sync opportunities and run an audit or set preferences to view matches</div>
+                            </div>
+                        </div>
 
-                <div class="form-group" style="margin-top: 1.2rem;">
-                    <label class="form-label"><i class="fa-solid fa-file-arrow-up"></i> Upload Resume (PDF / DOCX)</label>
-                    <div class="dropzone" id="dropzone">
-                        <i class="fa-solid fa-cloud-arrow-up dropzone-icon"></i>
-                        <div class="dropzone-text" id="dropzoneText">Drag & drop your resume file here or click to browse</div>
-                        <div class="dropzone-sub">Supports PDF, DOCX, or TXT (Max 10MB)</div>
-                        <input type="file" id="resumeFile" name="resume_file" accept=".pdf,.docx,.txt" style="display: none;">
+                        <div class="surface-card">
+                            <div class="label-row card-head-row">
+                                <h2 class="card-title">Upcoming schedule</h2>
+                                <button type="button" class="btn-link" id="ovViewAllAppsBtn">Open tracker</button>
+                            </div>
+                            <div id="ovUpcomingList" class="compact-list">
+                                <div class="empty-inline">Sign in and add applications to track deadlines and interview dates</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
+                <!-- End of Tab Panel 0 -->
 
-                <div class="form-group" style="margin-top: 1.2rem;">
-                    <label class="form-label"><i class="fa-solid fa-align-left"></i> Or Paste Resume Text (Optional)</label>
-                    <textarea id="resumeText" name="resume_text" class="form-textarea" rows="3" placeholder="Paste resume text if you don't have a PDF file handy..."></textarea>
+                <!-- Tab Panel 1: Resume & ATS Analyzer -->
+                <div id="panel-analyzer" role="tabpanel" aria-labelledby="tab-analyzer" hidden>
+                    <div class="section-header">
+                        <div>
+                            <h1 class="section-title">Resume &amp; ATS Analyzer</h1>
+                            <p class="section-subtitle">Benchmark resume structure, keyword coverage, and role alignment against industry benchmarks</p>
+                        </div>
+                    </div>
+
+                    <div class="surface-card analyzer-form-card">
+                        <div id="analyzeErrorBanner" class="error-banner" hidden role="alert">
+                            <span id="analyzeErrorMessage">Provide a resume file or plain text to analyze</span>
+                        </div>
+
+                        <form id="analyzeForm" enctype="multipart/form-data">
+                            <div class="form-grid">
+                                <div class="form-group">
+                                    <label class="form-label" for="userName">Candidate name (optional)</label>
+                                    <input type="text" id="userName" name="user_name" class="form-input" placeholder="Auto-detected from resume">
+                                </div>
+
+                                <div class="form-group">
+                                    <label class="form-label" for="targetRole">Target role</label>
+                                    <select id="targetRole" name="target_role" class="form-select" required>
+                                        <option value="Data Engineer" selected>Data Engineer</option>
+                                        <option value="Software Development Engineer (SDE)">Software Development Engineer (SDE)</option>
+                                        <option value="Full Stack Developer">Full Stack Developer</option>
+                                        <option value="Data Scientist">Data Scientist</option>
+                                        <option value="AI/ML Engineer">AI/ML Engineer</option>
+                                        <option value="DevOps Engineer">DevOps Engineer</option>
+                                    </select>
+                                    <div id="roleHintText" class="role-hint"></div>
+                                </div>
+                            </div>
+
+                            <div class="form-group" style="margin-top: 20px;">
+                                <div class="label-row">
+                                    <label class="form-label" for="resumeFile">Resume file (PDF, DOCX, or TXT)</label>
+                                    <button type="button" id="clearFileBtn" class="btn-link" hidden>Clear file</button>
+                                </div>
+                                <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="Upload resume file in PDF, DOCX, or TXT format">
+                                    <span class="dropzone-icon" aria-hidden="true">
+                                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                                    </span>
+                                    <div class="dropzone-text" id="dropzoneText">Drop a PDF, DOCX, or TXT file here, or click to select</div>
+                                    <div class="dropzone-sub">Maximum file size 10 MB</div>
+                                    <input type="file" id="resumeFile" name="resume_file" accept=".pdf,.docx,.txt" style="display: none;">
+                                </div>
+                            </div>
+
+                            <div class="form-grid" style="margin-top: 20px;">
+                                <div class="form-group">
+                                    <label class="form-label" for="resumeText">Plain-text resume</label>
+                                    <textarea id="resumeText" name="resume_text" class="form-textarea" rows="4" placeholder="Paste resume text"></textarea>
+                                </div>
+
+                                <div class="form-group">
+                                    <label class="form-label" for="customJd">Target job description (optional)</label>
+                                    <textarea id="customJd" name="custom_jd" class="form-textarea" rows="4" placeholder="Paste job description for keyword matching"></textarea>
+                                </div>
+                            </div>
+
+                            <div class="form-submit-row">
+                                <button type="submit" class="btn-primary" id="submitBtn">Analyze resume</button>
+                            </div>
+                        </form>
+                    </div>
+
+                    <!-- Dynamic Results Dashboard -->
+                    <div id="dashboard" class="dashboard-hidden">
+                        <div class="dashboard-header-banner">
+                            <div>
+                                <h2 class="eval-title" id="resCandidateName">Candidate evaluation</h2>
+                                <p class="section-subtitle" id="resRoleTitle">Target role: Data Engineer</p>
+                                <p class="role-hint" id="resRoleDesc"></p>
+                            </div>
+                            <button type="button" class="btn-secondary btn-sm print-hide" onclick="window.print()">Export report</button>
+                        </div>
+
+                        <div id="candidateMetaRow" class="candidate-meta-row"></div>
+
+                        <div id="mlPredictionBanner" class="surface-card ml-banner">
+                            <div class="ml-banner-left">
+                                <div>
+                                    <div class="ml-banner-kicker">Role classification</div>
+                                    <div class="ml-banner-role" id="mlPredictedRoleText">Predicted category: Data Engineer</div>
+                                    <div class="ml-top-probs" id="mlTopProbs"></div>
+                                </div>
+                            </div>
+                            <div class="ml-banner-right">
+                                <div>
+                                    <div class="ml-banner-score tabular" id="mlConfidenceText">0%</div>
+                                    <div class="role-hint">Model confidence</div>
+                                </div>
+                                <button type="button" id="switchRoleBtn" class="btn-secondary btn-sm print-hide" hidden>
+                                    Switch target role
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="score-overview-grid">
+                            <div class="surface-card score-card">
+                                <div class="score-label">ATS match score</div>
+                                <div class="gauge-container">
+                                    <svg class="gauge-svg" width="144" height="144" viewBox="0 0 150 150" aria-hidden="true">
+                                        <circle class="gauge-bg" cx="75" cy="75" r="60"/>
+                                        <circle class="gauge-value" id="atsGauge" cx="75" cy="75" r="60"/>
+                                    </svg>
+                                    <div class="gauge-text tabular" id="atsScoreValue">0%</div>
+                                </div>
+                                <div class="role-hint">Format and keyword alignment</div>
+                            </div>
+
+                            <div class="surface-card score-card">
+                                <div class="score-label">Career readiness</div>
+                                <div class="gauge-container">
+                                    <svg class="gauge-svg" width="144" height="144" viewBox="0 0 150 150" aria-hidden="true">
+                                        <circle class="gauge-bg" cx="75" cy="75" r="60"/>
+                                        <circle class="gauge-value gauge-secondary" id="readinessGauge" cx="75" cy="75" r="60"/>
+                                    </svg>
+                                    <div class="gauge-text tabular" id="readinessScoreValue">0%</div>
+                                </div>
+                                <div class="role-hint">Composite technical and impact score</div>
+                            </div>
+
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 16px;">Scorecard breakdown</h3>
+                                <div class="scorecard-bar-item">
+                                    <div class="scorecard-header"><span>Technical skill coverage</span><span class="tabular" id="scoreTechVal">0%</span></div>
+                                    <div class="progress-track"><div class="progress-fill" id="barTech"></div></div>
+                                </div>
+                                <div class="scorecard-bar-item">
+                                    <div class="scorecard-header"><span>ATS readability</span><span class="tabular" id="scoreReadVal">0%</span></div>
+                                    <div class="progress-track"><div class="progress-fill" id="barRead"></div></div>
+                                </div>
+                                <div class="scorecard-bar-item">
+                                    <div class="scorecard-header"><span>Action verbs and impact</span><span class="tabular" id="scoreImpactVal">0%</span></div>
+                                    <div class="progress-track"><div class="progress-fill" id="barImpact"></div></div>
+                                </div>
+                                <div class="scorecard-bar-item">
+                                    <div class="scorecard-header"><span>Document structure</span><span class="tabular" id="scoreStructVal">0%</span></div>
+                                    <div class="progress-track"><div class="progress-fill" id="barStruct"></div></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="surface-card">
+                            <h3 class="card-title" style="margin-bottom: 16px;">Skill gap analysis</h3>
+                            <div class="form-grid">
+                                <div>
+                                    <h4 class="sub-heading positive-text">Acquired core skills</h4>
+                                    <div class="skills-container" id="acquiredCoreSkills"></div>
+                                </div>
+                                <div>
+                                    <h4 class="sub-heading negative-text">Missing core skills</h4>
+                                    <div class="skills-container" id="missingCoreSkills"></div>
+                                </div>
+                            </div>
+
+                            <div class="form-grid skill-divider-row">
+                                <div>
+                                    <h4 class="sub-heading">Optional skills detected</h4>
+                                    <div class="skills-container" id="acquiredOptionalSkills"></div>
+                                </div>
+                                <div>
+                                    <h4 class="sub-heading">Recommended additions</h4>
+                                    <div class="skills-container" id="missingOptionalSkills"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="surface-card" id="customJdResultsCard" hidden>
+                            <h3 class="card-title" style="margin-bottom: 16px;">Job description alignment</h3>
+                            <div class="form-grid">
+                                <div>
+                                    <h4 class="sub-heading positive-text">Matched JD keywords</h4>
+                                    <div class="skills-container" id="jdMatchedSkills"></div>
+                                </div>
+                                <div>
+                                    <h4 class="sub-heading negative-text">Missing from JD</h4>
+                                    <div class="skills-container" id="jdMissingSkills"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="form-grid">
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 12px;">Resume improvement notes</h3>
+                                <ul id="enhancementsList" class="plain-list"></ul>
+                            </div>
+
+                            <div class="surface-card">
+                                <div class="label-row" style="margin-bottom: 8px;">
+                                    <h3 class="card-title">Suggested keywords</h3>
+                                    <span id="copyKeywordHint" class="copy-hint">Click keyword to copy</span>
+                                </div>
+                                <p class="role-hint" style="margin-bottom: 12px;">Include relevant missing skills in project or experience bullets</p>
+                                <div class="skills-container" id="boostKeywordsContainer"></div>
+                            </div>
+                        </div>
+
+                        <div class="surface-card">
+                            <h3 class="card-title" style="margin-bottom: 4px;">Learning roadmap</h3>
+                            <p class="role-hint">Structured study sequence for the selected target role</p>
+                            <div class="timeline" id="roadmapTimeline"></div>
+                        </div>
+
+                        <div class="surface-card">
+                            <h3 class="card-title" style="margin-bottom: 12px;">Suggested projects</h3>
+                            <ul id="recommendedProjectsList" class="bullet-list"></ul>
+                        </div>
+                    </div>
+
+                    <!-- Scan History & Score Progress Tracker -->
+                    <section class="surface-card history-section" id="historySection" aria-labelledby="historyHeading">
+                        <div class="history-header">
+                            <div>
+                                <h3 id="historyHeading" class="card-title">Recent scans and score trend</h3>
+                                <p class="role-hint">Track ATS and Readiness changes across resume revisions</p>
+                            </div>
+                            <button type="button" id="refreshHistoryBtn" class="btn-secondary btn-sm">Refresh</button>
+                        </div>
+                        <div id="historyTrendContainer" class="history-trend-container" hidden></div>
+                        <div id="historyList" class="history-list">
+                            <div class="empty-inline">Loading scan history</div>
+                        </div>
+                    </section>
                 </div>
+                <!-- End of Tab Panel 1 -->
 
-                <button type="submit" class="btn-primary" style="margin-top: 1.5rem;" id="submitBtn">
-                    <i class="fa-solid fa-wand-magic-sparkles"></i> Run ML Model & AI Resume Audit
-                </button>
-            </form>
+                <!-- Tab Panel 2: Explore Opportunities -->
+                <div id="panel-explore" role="tabpanel" aria-labelledby="tab-explore" hidden>
+                    <div class="section-header">
+                        <div>
+                            <h1 class="section-title">Explore Opportunities</h1>
+                            <p class="section-subtitle">Normalized listings from official career APIs, public job feeds, and external portals</p>
+                        </div>
+                        <div class="section-header-actions">
+                            <button type="button" class="btn-secondary btn-sm" id="openSyncModalBtn">Sync status</button>
+                            <button type="button" class="btn-primary btn-sm" id="syncNowBtn">Sync sources</button>
+                        </div>
+                    </div>
+
+                    <div id="syncInfoBanner" class="info-banner" hidden role="status">
+                        <span id="syncInfoMessage"></span>
+                        <button type="button" class="btn-link" id="dismissSyncInfoBtn">Dismiss</button>
+                    </div>
+
+                    <div class="explore-top-controls surface-card">
+                        <div class="explore-search-row">
+                            <div class="search-box">
+                                <span class="search-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
+                                <input type="text" id="exploreSearchInput" class="search-input" placeholder="Search roles, skills, or companies" aria-label="Search opportunities">
+                            </div>
+                            <button type="button" class="btn-secondary btn-sm mobile-filter-toggle" id="mobileFilterToggleBtn" aria-expanded="false" aria-controls="exploreFilterSidebar">
+                                <span>Filters</span>
+                                <span class="filter-count-pill tabular" id="mobileFilterCount" hidden>0</span>
+                            </button>
+                            <select id="exploreSortSelect" class="toolbar-select" aria-label="Sort opportunities">
+                                <option value="latest">Latest first</option>
+                                <option value="oldest">Oldest first</option>
+                                <option value="deadline">Deadline approaching</option>
+                                <option value="highest_stipend">Highest compensation</option>
+                                <option value="relevant">Most relevant</option>
+                            </select>
+                        </div>
+
+                        <div class="quick-filter-rows">
+                            <div class="quick-filter-group">
+                                <span class="quick-filter-label">Employment type</span>
+                                <div class="filter-chips" id="quickEmpChips" role="group" aria-label="Quick employment type filter">
+                                    <button type="button" class="chip active" data-emp="All" aria-pressed="true">All</button>
+                                    <button type="button" class="chip" data-emp="Internship" aria-pressed="false">Internship</button>
+                                    <button type="button" class="chip" data-emp="Full-time" aria-pressed="false">Full-time</button>
+                                    <button type="button" class="chip" data-emp="Part-time" aria-pressed="false">Part-time</button>
+                                </div>
+                            </div>
+                            <div class="quick-filter-group">
+                                <span class="quick-filter-label">Work mode</span>
+                                <div class="filter-chips" id="quickModeChips" role="group" aria-label="Quick work mode filter">
+                                    <button type="button" class="chip active" data-mode="All" aria-pressed="true">All</button>
+                                    <button type="button" class="chip" data-mode="Remote" aria-pressed="false">Remote</button>
+                                    <button type="button" class="chip" data-mode="Hybrid" aria-pressed="false">Hybrid</button>
+                                    <button type="button" class="chip" data-mode="On-site" aria-pressed="false">On-site</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="active-filters-bar">
+                            <div class="active-filters-meta">
+                                <span id="exploreResultCount" class="result-count-text tabular">Loading opportunities</span>
+                                <span id="exploreActiveCountBadge" class="filter-count-pill tabular" hidden>0 active</span>
+                            </div>
+                            <div id="activeFilterChips" class="active-filter-chips"></div>
+                            <button type="button" class="btn-link" id="clearAllFiltersBtn" hidden>Clear all</button>
+                        </div>
+                    </div>
+
+                    <section id="recommendedSection" class="surface-card recommended-section" hidden>
+                        <div class="label-row" style="margin-bottom: 12px;">
+                            <div>
+                                <h2 class="card-title">Recommended for you</h2>
+                                <p id="recommendedDisclaimer" class="role-hint"></p>
+                            </div>
+                            <button type="button" class="btn-secondary btn-sm" id="editPreferencesShortcutBtn">Edit preferences</button>
+                        </div>
+                        <div id="recommendedCardsGrid" class="recommended-grid"></div>
+                    </section>
+
+                    <div class="explore-layout">
+                        <aside id="exploreFilterSidebar" class="filter-sidebar surface-card" aria-label="Advanced Opportunity Filters">
+                            <div class="filter-sidebar-header">
+                                <h3 class="card-title">Filters</h3>
+                                <button type="button" class="icon-btn mobile-drawer-close" id="closeFilterDrawerBtn" aria-label="Close filter drawer">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                </button>
+                            </div>
+
+                            <div class="filter-actions-top">
+                                <button type="button" class="btn-primary btn-sm" id="applyFiltersBtn" style="flex: 1;">Apply filters</button>
+                                <button type="button" class="btn-secondary btn-sm" id="sidebarClearBtn">Clear</button>
+                            </div>
+
+                            <details class="filter-group" open>
+                                <summary class="filter-group-title">Employment type</summary>
+                                <div class="filter-checkbox-list" id="filterEmpGroup">
+                                    <label class="filter-check"><input type="checkbox" value="Internship"> Internship</label>
+                                    <label class="filter-check"><input type="checkbox" value="Full-time"> Full-time</label>
+                                    <label class="filter-check"><input type="checkbox" value="Part-time"> Part-time</label>
+                                    <label class="filter-check"><input type="checkbox" value="Contract"> Contract</label>
+                                    <label class="filter-check"><input type="checkbox" value="Freelance"> Freelance</label>
+                                    <label class="filter-check"><input type="checkbox" value="Apprenticeship"> Apprenticeship</label>
+                                    <label class="filter-check"><input type="checkbox" value="Fellowship"> Fellowship</label>
+                                    <label class="filter-check"><input type="checkbox" value="Graduate Program"> Graduate Program</label>
+                                </div>
+                            </details>
+
+                            <details class="filter-group" open>
+                                <summary class="filter-group-title">Work mode</summary>
+                                <div class="filter-checkbox-list" id="filterModeGroup">
+                                    <label class="filter-check"><input type="checkbox" value="Remote"> Remote</label>
+                                    <label class="filter-check"><input type="checkbox" value="Hybrid"> Hybrid</label>
+                                    <label class="filter-check"><input type="checkbox" value="On-site"> On-site</label>
+                                    <label class="filter-check"><input type="checkbox" value="Not specified"> Not specified</label>
+                                </div>
+                            </details>
+
+                            <details class="filter-group">
+                                <summary class="filter-group-title">Domain</summary>
+                                <div class="filter-checkbox-list" id="filterDomainGroup">
+                                    <label class="filter-check"><input type="checkbox" value="Software Engineering"> Software Engineering</label>
+                                    <label class="filter-check"><input type="checkbox" value="Data Science"> Data Science</label>
+                                    <label class="filter-check"><input type="checkbox" value="Data Analytics"> Data Analytics</label>
+                                    <label class="filter-check"><input type="checkbox" value="Machine Learning"> Machine Learning</label>
+                                    <label class="filter-check"><input type="checkbox" value="Artificial Intelligence"> Artificial Intelligence</label>
+                                    <label class="filter-check"><input type="checkbox" value="Frontend Development"> Frontend Development</label>
+                                    <label class="filter-check"><input type="checkbox" value="Backend Development"> Backend Development</label>
+                                    <label class="filter-check"><input type="checkbox" value="Full Stack Development"> Full Stack Development</label>
+                                    <label class="filter-check"><input type="checkbox" value="Cloud Computing"> Cloud Computing</label>
+                                    <label class="filter-check"><input type="checkbox" value="Cybersecurity"> Cybersecurity</label>
+                                    <label class="filter-check"><input type="checkbox" value="DevOps"> DevOps</label>
+                                    <label class="filter-check"><input type="checkbox" value="UI/UX Design"> UI/UX Design</label>
+                                    <label class="filter-check"><input type="checkbox" value="Product Management"> Product Management</label>
+                                    <label class="filter-check"><input type="checkbox" value="Business Analytics"> Business Analytics</label>
+                                    <label class="filter-check"><input type="checkbox" value="Research"> Research</label>
+                                    <label class="filter-check"><input type="checkbox" value="Other"> Other</label>
+                                </div>
+                            </details>
+
+                            <details class="filter-group">
+                                <summary class="filter-group-title">Location</summary>
+                                <input type="text" id="citySearchInput" class="form-input filter-city-input" placeholder="City name" aria-label="Search custom city">
+                                <div class="filter-checkbox-list" id="filterLocationGroup">
+                                    <label class="filter-check"><input type="checkbox" value="India"> India</label>
+                                    <label class="filter-check"><input type="checkbox" value="Remote"> Remote</label>
+                                    <label class="filter-check"><input type="checkbox" value="Delhi NCR"> Delhi NCR</label>
+                                    <label class="filter-check"><input type="checkbox" value="Bengaluru"> Bengaluru</label>
+                                    <label class="filter-check"><input type="checkbox" value="Hyderabad"> Hyderabad</label>
+                                    <label class="filter-check"><input type="checkbox" value="Pune"> Pune</label>
+                                    <label class="filter-check"><input type="checkbox" value="Mumbai"> Mumbai</label>
+                                    <label class="filter-check"><input type="checkbox" value="Chennai"> Chennai</label>
+                                    <label class="filter-check"><input type="checkbox" value="Noida"> Noida</label>
+                                    <label class="filter-check"><input type="checkbox" value="Greater Noida"> Greater Noida</label>
+                                    <label class="filter-check"><input type="checkbox" value="Gurugram"> Gurugram</label>
+                                    <label class="filter-check"><input type="checkbox" value="Other cities"> Other cities</label>
+                                </div>
+                            </details>
+
+                            <details class="filter-group">
+                                <summary class="filter-group-title">Compensation</summary>
+                                <div class="filter-checkbox-list" id="filterStipendGroup">
+                                    <label class="filter-check"><input type="checkbox" value="unpaid"> Unpaid</label>
+                                    <label class="filter-check"><input type="checkbox" value="below_10000"> Below ₹10,000</label>
+                                    <label class="filter-check"><input type="checkbox" value="10000_20000"> ₹10,000–₹20,000</label>
+                                    <label class="filter-check"><input type="checkbox" value="20000_40000"> ₹20,000–₹40,000</label>
+                                    <label class="filter-check"><input type="checkbox" value="40000_60000"> ₹40,000–₹60,000</label>
+                                    <label class="filter-check"><input type="checkbox" value="above_60000"> Above ₹60,000</label>
+                                    <label class="filter-check"><input type="checkbox" value="not_disclosed"> Not disclosed</label>
+                                </div>
+                            </details>
+
+                            <details class="filter-group">
+                                <summary class="filter-group-title">Experience</summary>
+                                <div class="filter-checkbox-list" id="filterExpGroup">
+                                    <label class="filter-check"><input type="checkbox" value="Fresher"> Fresher</label>
+                                    <label class="filter-check"><input type="checkbox" value="0-1 years"> 0–1 years</label>
+                                    <label class="filter-check"><input type="checkbox" value="1-2 years"> 1–2 years</label>
+                                    <label class="filter-check"><input type="checkbox" value="2-3 years"> 2–3 years</label>
+                                    <label class="filter-check"><input type="checkbox" value="3+ years"> 3+ years</label>
+                                </div>
+                            </details>
+
+                            <details class="filter-group">
+                                <summary class="filter-group-title">Posted within</summary>
+                                <select id="filterPostedSelect" class="form-select filter-select-sm" aria-label="Filter by posting date">
+                                    <option value="any">Any time</option>
+                                    <option value="24h">Last 24 hours</option>
+                                    <option value="3d">Last 3 days</option>
+                                    <option value="7d">Last 7 days</option>
+                                    <option value="15d">Last 15 days</option>
+                                    <option value="30d">Last 30 days</option>
+                                </select>
+                            </details>
+
+                            <details class="filter-group">
+                                <summary class="filter-group-title">Deadline</summary>
+                                <select id="filterDeadlineSelect" class="form-select filter-select-sm" aria-label="Filter by application deadline">
+                                    <option value="">Any deadline</option>
+                                    <option value="today">Closing today</option>
+                                    <option value="3d">Within 3 days</option>
+                                    <option value="7d">Within 7 days</option>
+                                    <option value="15d">Within 15 days</option>
+                                    <option value="none">No deadline specified</option>
+                                </select>
+                            </details>
+
+                            <details class="filter-group">
+                                <summary class="filter-group-title">Source</summary>
+                                <div class="filter-checkbox-list" id="filterSourceGroup"></div>
+                            </details>
+                        </aside>
+
+                        <div class="explore-results-col">
+                            <div id="exploreErrorBanner" class="error-banner" hidden role="alert">
+                                <span id="exploreErrorMessage">Failed to load opportunities</span>
+                                <button type="button" class="btn-secondary btn-sm" id="exploreRetryBtn">Retry</button>
+                            </div>
+
+                            <div id="exploreCardsGrid" class="opportunities-list" aria-live="polite"></div>
+
+                            <div id="explorePagination" class="pagination-bar" hidden>
+                                <button type="button" class="btn-secondary btn-sm" id="prevPageBtn">Previous</button>
+                                <span id="pageIndicator" class="page-indicator tabular">Page 1 of 1</span>
+                                <button type="button" class="btn-secondary btn-sm" id="nextPageBtn">Next</button>
+                            </div>
+
+                            <section class="surface-card external-portals-card" aria-labelledby="externalPortalsHeading">
+                                <div class="label-row" style="margin-bottom: 12px;">
+                                    <div>
+                                        <h3 id="externalPortalsHeading" class="card-title">External search portals</h3>
+                                        <p class="role-hint">Platforms without open public APIs open in a new tab with your current search terms</p>
+                                    </div>
+                                </div>
+                                <div id="externalPortalsGrid" class="external-portals-grid"></div>
+                            </section>
+                        </div>
+                    </div>
+                </div>
+                <!-- End of Tab Panel 2 -->
+
+                <!-- Tab Panel 3: My Applications -->
+                <div id="panel-applications" role="tabpanel" aria-labelledby="tab-applications" hidden>
+                    <div class="section-header">
+                        <div>
+                            <h1 class="section-title">My Applications</h1>
+                            <p class="section-subtitle">Track stages, notes, reminders, and status transitions for your account</p>
+                        </div>
+                        <div class="section-header-actions">
+                            <button type="button" class="btn-secondary btn-sm" id="exportAppsCsvBtn">Export CSV</button>
+                            <button type="button" class="btn-primary btn-sm" id="openAddAppModalBtn">Add application</button>
+                        </div>
+                    </div>
+
+                    <div id="appsAuthGate" class="surface-card auth-gate-card" hidden>
+                        <h3 class="card-title">Sign in to manage applications</h3>
+                        <p class="role-hint" style="max-width: 440px;">Applications, interview notes, and status history are isolated to your account</p>
+                        <div class="auth-gate-actions">
+                            <button type="button" class="btn-primary btn-sm" id="appsGateLoginBtn">Sign in</button>
+                            <button type="button" class="btn-secondary btn-sm" id="appsGateRegisterBtn">Create account</button>
+                        </div>
+                    </div>
+
+                    <div id="appsAuthenticatedArea" hidden>
+                        <div class="kpi-grid">
+                            <div class="kpi-card">
+                                <div class="kpi-label">Total tracked</div>
+                                <div class="kpi-number tabular" id="appKpiTotal">0</div>
+                                <div class="kpi-subtext" id="appKpiSaved">0 Saved · 0 Preparing</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Active pipeline</div>
+                                <div class="kpi-number tabular" id="appKpiActive">0</div>
+                                <div class="kpi-subtext" id="appKpiApplied">0 Applied · 0 Assessments</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Interviews</div>
+                                <div class="kpi-number tabular" id="appKpiInterviews">0</div>
+                                <div class="kpi-subtext">Scheduled and completed</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Offers received</div>
+                                <div class="kpi-number tabular" id="appKpiOffers">0</div>
+                                <div class="kpi-subtext" id="appKpiClosed">0 Rejected · 0 Withdrawn</div>
+                            </div>
+                        </div>
+
+                        <div class="toolbar">
+                            <div class="search-box">
+                                <span class="search-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></span>
+                                <input type="text" id="appSearchInput" class="search-input" placeholder="Search company, role, or source" aria-label="Search applications">
+                            </div>
+                            <div class="toolbar-selects">
+                                <select id="appStatusFilter" class="toolbar-select" aria-label="Filter applications by status">
+                                    <option value="All">All statuses</option>
+                                    <option value="Saved">Saved</option>
+                                    <option value="Preparing Application">Preparing Application</option>
+                                    <option value="Applied">Applied</option>
+                                    <option value="Online Assessment">Online Assessment</option>
+                                    <option value="Interview Scheduled">Interview Scheduled</option>
+                                    <option value="Interview Completed">Interview Completed</option>
+                                    <option value="Offer Received">Offer Received</option>
+                                    <option value="Rejected">Rejected</option>
+                                    <option value="Withdrawn">Withdrawn</option>
+                                </select>
+                                <select id="appEmpFilter" class="toolbar-select" aria-label="Filter applications by employment type">
+                                    <option value="All">All types</option>
+                                    <option value="Internship">Internship</option>
+                                    <option value="Full-time">Full-time</option>
+                                    <option value="Part-time">Part-time</option>
+                                    <option value="Contract">Contract</option>
+                                    <option value="Fellowship">Fellowship</option>
+                                    <option value="Graduate Program">Graduate Program</option>
+                                </select>
+                                <select id="appModeFilter" class="toolbar-select" aria-label="Filter applications by work mode">
+                                    <option value="All">All work modes</option>
+                                    <option value="Remote">Remote</option>
+                                    <option value="Hybrid">Hybrid</option>
+                                    <option value="On-site">On-site</option>
+                                </select>
+                                <select id="appSortSelect" class="toolbar-select" aria-label="Sort applications">
+                                    <option value="updated">Recently updated</option>
+                                    <option value="deadline">Deadline soonest</option>
+                                    <option value="follow_up">Next follow-up</option>
+                                    <option value="company">Company A–Z</option>
+                                </select>
+                            </div>
+                            <div class="view-toggle" role="group" aria-label="Application view mode">
+                                <button type="button" class="chip active" id="viewKanbanBtn" aria-pressed="true">Kanban</button>
+                                <button type="button" class="chip" id="viewTableBtn" aria-pressed="false">Table</button>
+                            </div>
+                        </div>
+
+                        <div id="appsErrorBanner" class="error-banner" hidden role="alert">
+                            <span id="appsErrorMessage">Failed to load applications</span>
+                        </div>
+
+                        <div id="appsKanbanView" class="kanban-board" aria-live="polite"></div>
+
+                        <div id="appsTableView" class="surface-card table-container" hidden>
+                            <table class="apps-table">
+                                <thead>
+                                    <tr>
+                                        <th>Company</th>
+                                        <th>Position</th>
+                                        <th>Source</th>
+                                        <th>Type</th>
+                                        <th>Work mode</th>
+                                        <th>Status</th>
+                                        <th>Applied</th>
+                                        <th>Deadline</th>
+                                        <th>Follow-up</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="appsTableBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+                <!-- End of Tab Panel 3 -->
+
+                <!-- Tab Panel 4: Application Analytics -->
+                <div id="panel-analytics" role="tabpanel" aria-labelledby="tab-analytics" hidden>
+                    <div class="section-header">
+                        <div>
+                            <h1 class="section-title">Application Analytics</h1>
+                            <p class="section-subtitle">Pipeline conversion and schedule metrics computed from your records</p>
+                        </div>
+                        <div class="filter-chips" id="analyticsWindowChips" role="group" aria-label="Analytics time range">
+                            <button type="button" class="chip" data-window="7d" aria-pressed="false">7 days</button>
+                            <button type="button" class="chip" data-window="30d" aria-pressed="false">30 days</button>
+                            <button type="button" class="chip" data-window="90d" aria-pressed="false">90 days</button>
+                            <button type="button" class="chip active" data-window="all" aria-pressed="true">All time</button>
+                        </div>
+                    </div>
+
+                    <div id="analyticsAuthGate" class="surface-card auth-gate-card" hidden>
+                        <h3 class="card-title">Sign in to view analytics</h3>
+                        <p class="role-hint">Track pipeline conversion, activity over time, and upcoming interview dates</p>
+                        <div class="auth-gate-actions">
+                            <button type="button" class="btn-primary btn-sm" id="analyticsGateLoginBtn">Sign in</button>
+                        </div>
+                    </div>
+
+                    <div id="analyticsAuthenticatedArea" hidden>
+                        <div class="kpi-grid">
+                            <div class="kpi-card">
+                                <div class="kpi-label">Saved and preparing</div>
+                                <div class="kpi-number tabular" id="anSavedVal">0</div>
+                                <div class="kpi-subtext" id="anPrepSub">0 preparing</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Total applied</div>
+                                <div class="kpi-number tabular" id="anAppliedVal">0</div>
+                                <div class="kpi-subtext" id="anPendingSub">0 active pending</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Assessments and interviews</div>
+                                <div class="kpi-number tabular" id="anInterviewsVal">0</div>
+                                <div class="kpi-subtext" id="anAssessSub">0 OAs · interview rate —</div>
+                            </div>
+                            <div class="kpi-card">
+                                <div class="kpi-label">Offers and closed</div>
+                                <div class="kpi-number tabular" id="anOffersVal">0</div>
+                                <div class="kpi-subtext" id="anClosedSub">0 rejected · 0 withdrawn</div>
+                            </div>
+                        </div>
+
+                        <div id="analyticsRateNotice" class="role-hint" style="margin-bottom: 16px;"></div>
+
+                        <div class="analytics-main-grid">
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 14px;">Applications over time</h3>
+                                <div id="analyticsTimelineChart"></div>
+                            </div>
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 14px;">Application funnel</h3>
+                                <div id="analyticsFunnelBars" class="analytics-bars"></div>
+                            </div>
+                        </div>
+
+                        <div class="form-grid">
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 14px;">By status</h3>
+                                <div id="analyticsByStatus" class="analytics-bars"></div>
+                            </div>
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 14px;">By source and employment type</h3>
+                                <div id="analyticsBySource" class="analytics-bars" style="margin-bottom: 16px;"></div>
+                                <div id="analyticsByEmpType" class="analytics-bars"></div>
+                            </div>
+                        </div>
+
+                        <div class="three-col-grid">
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 10px;">Upcoming assessments</h3>
+                                <div id="anUpcomingAssessments" class="compact-list"></div>
+                            </div>
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 10px;">Upcoming interviews</h3>
+                                <div id="anUpcomingInterviews" class="compact-list"></div>
+                            </div>
+                            <div class="surface-card">
+                                <h3 class="card-title" style="margin-bottom: 10px;">Upcoming follow-ups</h3>
+                                <div id="anUpcomingFollowUps" class="compact-list"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- End of Tab Panel 4 -->
+
+                <!-- Tab Panel 5: Profile & Preferences -->
+                <div id="panel-profile" role="tabpanel" aria-labelledby="tab-profile" hidden>
+                    <div class="section-header">
+                        <div>
+                            <h1 class="section-title">Preferences</h1>
+                            <p class="section-subtitle">Skills, target roles, and location preferences used for opportunity matching</p>
+                        </div>
+                    </div>
+
+                    <div id="profileAuthGate" class="surface-card auth-gate-card" hidden>
+                        <h3 class="card-title">Sign in or create an account</h3>
+                        <p class="role-hint" style="max-width: 480px;">Save preferences, sync parsed skills from Resume Analyzer, and keep applications private</p>
+                        <div class="auth-gate-actions">
+                            <button type="button" class="btn-primary btn-sm" id="profileGateLoginBtn">Sign in</button>
+                            <button type="button" class="btn-secondary btn-sm" id="profileGateRegisterBtn">Create account</button>
+                        </div>
+                    </div>
+
+                    <div id="profileAuthenticatedArea" class="surface-card" hidden>
+                        <div id="profileStatusBanner" class="info-banner" hidden role="status"></div>
+                        <form id="profileForm">
+                            <div class="form-grid">
+                                <div class="form-group">
+                                    <label class="form-label" for="profFullName">Full name</label>
+                                    <input type="text" id="profFullName" class="form-input" required>
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label" for="profEmail">Account email</label>
+                                    <input type="email" id="profEmail" class="form-input" disabled>
+                                </div>
+                            </div>
+
+                            <div class="three-col-grid" style="margin-top: 16px;">
+                                <div class="form-group">
+                                    <label class="form-label" for="profGradYear">Graduation year</label>
+                                    <input type="number" id="profGradYear" class="form-input" min="1990" max="2040" placeholder="2026">
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label" for="profExpLevel">Experience level</label>
+                                    <select id="profExpLevel" class="form-select">
+                                        <option value="Fresher">Fresher</option>
+                                        <option value="0-1 years">0–1 years</option>
+                                        <option value="1-2 years">1–2 years</option>
+                                        <option value="2-3 years">2–3 years</option>
+                                        <option value="3+ years">3+ years</option>
+                                    </select>
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label" for="profExpYears">Experience (years)</label>
+                                    <input type="number" id="profExpYears" class="form-input" min="0" max="50" step="0.5" value="0">
+                                </div>
+                            </div>
+
+                            <div class="form-grid" style="margin-top: 16px;">
+                                <div class="form-group">
+                                    <label class="form-label" for="profRoles">Preferred roles (comma-separated)</label>
+                                    <input type="text" id="profRoles" class="form-input" placeholder="Data Engineer, Backend Developer">
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label" for="profLocations">Preferred locations (comma-separated)</label>
+                                    <input type="text" id="profLocations" class="form-input" placeholder="Bengaluru, Delhi NCR, Remote">
+                                </div>
+                            </div>
+
+                            <div class="form-group" style="margin-top: 16px;">
+                                <label class="form-label" for="profSkills">Technical skills (synced from Resume Analyzer)</label>
+                                <textarea id="profSkills" class="form-textarea" rows="2" placeholder="python, sql, react, docker"></textarea>
+                            </div>
+
+                            <div class="form-grid" style="margin-top: 16px;">
+                                <div class="form-group">
+                                    <span class="form-label">Preferred employment types</span>
+                                    <div class="filter-checkbox-list horizontal-checks" id="profEmpChecks">
+                                        <label class="filter-check"><input type="checkbox" value="Internship"> Internship</label>
+                                        <label class="filter-check"><input type="checkbox" value="Full-time"> Full-time</label>
+                                        <label class="filter-check"><input type="checkbox" value="Part-time"> Part-time</label>
+                                        <label class="filter-check"><input type="checkbox" value="Graduate Program"> Graduate Program</label>
+                                        <label class="filter-check"><input type="checkbox" value="Fellowship"> Fellowship</label>
+                                        <label class="filter-check"><input type="checkbox" value="Apprenticeship"> Apprenticeship</label>
+                                    </div>
+                                </div>
+                                <div class="form-group">
+                                    <span class="form-label">Preferred work modes</span>
+                                    <div class="filter-checkbox-list horizontal-checks" id="profModeChecks">
+                                        <label class="filter-check"><input type="checkbox" value="Remote"> Remote</label>
+                                        <label class="filter-check"><input type="checkbox" value="Hybrid"> Hybrid</label>
+                                        <label class="filter-check"><input type="checkbox" value="On-site"> On-site</label>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="form-group" style="margin-top: 16px;">
+                                <span class="form-label">Preferred domains</span>
+                                <div class="filter-checkbox-list horizontal-checks" id="profDomainChecks">
+                                    <label class="filter-check"><input type="checkbox" value="Software Engineering"> Software Engineering</label>
+                                    <label class="filter-check"><input type="checkbox" value="Data Science"> Data Science</label>
+                                    <label class="filter-check"><input type="checkbox" value="Data Analytics"> Data Analytics</label>
+                                    <label class="filter-check"><input type="checkbox" value="Machine Learning"> Machine Learning</label>
+                                    <label class="filter-check"><input type="checkbox" value="Artificial Intelligence"> Artificial Intelligence</label>
+                                    <label class="filter-check"><input type="checkbox" value="Frontend Development"> Frontend Development</label>
+                                    <label class="filter-check"><input type="checkbox" value="Backend Development"> Backend Development</label>
+                                    <label class="filter-check"><input type="checkbox" value="Full Stack Development"> Full Stack Development</label>
+                                    <label class="filter-check"><input type="checkbox" value="Cloud Computing"> Cloud Computing</label>
+                                    <label class="filter-check"><input type="checkbox" value="DevOps"> DevOps</label>
+                                    <label class="filter-check"><input type="checkbox" value="Cybersecurity"> Cybersecurity</label>
+                                    <label class="filter-check"><input type="checkbox" value="Research"> Research</label>
+                                </div>
+                            </div>
+
+                            <div style="margin-top: 20px; display: flex; justify-content: flex-end;">
+                                <button type="submit" class="btn-primary" id="saveProfileBtn">Save preferences</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+                <!-- End of Tab Panel 5 -->
+
+            </main>
         </div>
-
-        <!-- Dynamic Results Dashboard -->
-        <div id="dashboard" class="dashboard-hidden">
-            
-            <!-- Dashboard Title Banner -->
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-                <div>
-                    <h2 style="font-size: 1.8rem; font-weight: 800;" id="resCandidateName">Candidate Evaluation</h2>
-                    <p style="color: var(--text-muted); font-size: 0.95rem;" id="resRoleTitle">Target Role: Data Engineer</p>
-                </div>
-                <button class="btn-primary" style="width: auto; padding: 8px 18px; font-size: 0.9rem;" onclick="window.print()">
-                    <i class="fa-solid fa-print"></i> Export Report
-                </button>
-            </div>
-
-            <!-- ML Predicted Category Banner -->
-            <div id="mlPredictionBanner" class="glass-card" style="padding: 1rem 1.5rem; margin-bottom: 1.5rem; border-color: rgba(0, 242, 254, 0.4); background: rgba(0, 242, 254, 0.05); display: flex; align-items: center; justify-content: space-between;">
-                <div style="display: flex; align-items: center; gap: 12px;">
-                    <i class="fa-solid fa-brain-circuit" style="font-size: 1.8rem; color: var(--primary-cyan);"></i>
-                    <div>
-                        <div style="font-size: 0.8rem; text-transform: uppercase; letter-spacing: 1px; color: var(--primary-cyan); font-weight: 700;">Trained ML Classifier Inference</div>
-                        <div style="font-size: 1.1rem; font-weight: 700;" id="mlPredictedRoleText">Predicted Category: Data Engineer</div>
-                    </div>
-                </div>
-                <div style="text-align: right;">
-                    <div style="font-size: 1.4rem; font-weight: 800; color: var(--primary-cyan);" id="mlConfidenceText">94.2%</div>
-                    <div style="font-size: 0.78rem; color: var(--text-muted);">Model Confidence</div>
-                </div>
-            </div>
-
-            <!-- Overview Gauges & Scorecard -->
-            <div class="score-overview-grid">
-                
-                <!-- ATS Score Gauge -->
-                <div class="glass-card score-card">
-                    <div class="score-label"><i class="fa-solid fa-chart-pie"></i> ATS Match Score</div>
-                    <div class="gauge-container">
-                        <svg class="gauge-svg" width="150" height="150" viewBox="0 0 150 150">
-                            <circle class="gauge-bg" cx="75" cy="75" r="60"/>
-                            <circle class="gauge-value" id="atsGauge" cx="75" cy="75" r="60"/>
-                        </svg>
-                        <div class="gauge-text" id="atsScoreValue">0%</div>
-                    </div>
-                    <div style="font-size: 0.82rem; color: var(--text-muted);">Format & Keyword Density Alignment</div>
-                </div>
-
-                <!-- Readiness Score Gauge -->
-                <div class="glass-card score-card">
-                    <div class="score-label"><i class="fa-solid fa-shield-halved"></i> Career Readiness</div>
-                    <div class="gauge-container">
-                        <svg class="gauge-svg" width="150" height="150" viewBox="0 0 150 150">
-                            <circle class="gauge-bg" cx="75" cy="75" r="60"/>
-                            <circle class="gauge-value" id="readinessGauge" cx="75" cy="75" r="60" style="stroke: var(--accent-purple);"/>
-                        </svg>
-                        <div class="gauge-text" id="readinessScoreValue">0%</div>
-                    </div>
-                    <div style="font-size: 0.82rem; color: var(--text-muted);">Aggregate Technical & Impact Metric Rating</div>
-                </div>
-
-                <!-- Scorecard Breakdown Bars -->
-                <div class="glass-card">
-                    <h3 style="font-size: 1.1rem; font-weight: 700; margin-bottom: 1rem;">
-                        <i class="fa-solid fa-list-check" style="color: var(--primary-cyan);"></i> Scorecard Breakdown
-                    </h3>
-                    
-                    <div class="scorecard-bar-item">
-                        <div class="scorecard-header">
-                            <span>Technical Skill Coverage</span>
-                            <span id="scoreTechVal">0%</span>
-                        </div>
-                        <div class="progress-track"><div class="progress-fill" id="barTech"></div></div>
-                    </div>
-
-                    <div class="scorecard-bar-item">
-                        <div class="scorecard-header">
-                            <span>ATS Readability & Structure</span>
-                            <span id="scoreReadVal">0%</span>
-                        </div>
-                        <div class="progress-track"><div class="progress-fill" id="barRead"></div></div>
-                    </div>
-
-                    <div class="scorecard-bar-item">
-                        <div class="scorecard-header">
-                            <span>Action Verbs & Impact Metrics</span>
-                            <span id="scoreImpactVal">0%</span>
-                        </div>
-                        <div class="progress-track"><div class="progress-fill" id="barImpact"></div></div>
-                    </div>
-
-                    <div class="scorecard-bar-item">
-                        <div class="scorecard-header">
-                            <span>Document Structure</span>
-                            <span id="scoreStructVal">0%</span>
-                        </div>
-                        <div class="progress-track"><div class="progress-fill" id="barStruct"></div></div>
-                    </div>
-
-                </div>
-
-            </div>
-
-            <!-- Skill Gap Analysis Section -->
-            <div class="glass-card">
-                <h3 style="font-size: 1.3rem; font-weight: 700; margin-bottom: 1rem;">
-                    <i class="fa-solid fa-layer-group" style="color: var(--primary-cyan);"></i> Skill Gap Detector
-                </h3>
-                <div class="form-grid">
-                    
-                    <div>
-                        <h4 style="font-size: 0.95rem; font-weight: 600; color: var(--success-green); margin-bottom: 6px;">
-                            <i class="fa-solid fa-circle-check"></i> Acquired Core Competencies
-                        </h4>
-                        <div class="skills-container" id="acquiredCoreSkills">
-                            <!-- Injected via JS -->
-                        </div>
-                    </div>
-
-                    <div>
-                        <h4 style="font-size: 0.95rem; font-weight: 600; color: var(--danger-red); margin-bottom: 6px;">
-                            <i class="fa-solid fa-triangle-exclamation"></i> Missing Required Core Skills
-                        </h4>
-                        <div class="skills-container" id="missingCoreSkills">
-                            <!-- Injected via JS -->
-                        </div>
-                    </div>
-
-                </div>
-            </div>
-
-            <!-- Resume Enhancer & Keyword Booster -->
-            <div class="form-grid">
-                
-                <div class="glass-card">
-                    <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">
-                        <i class="fa-solid fa-wand-magic" style="color: var(--primary-cyan);"></i> Resume Enhancer Tips
-                    </h3>
-                    <ul id="enhancementsList" style="list-style-type: none; padding-left: 0;">
-                        <!-- Injected via JS -->
-                    </ul>
-                </div>
-
-                <div class="glass-card">
-                    <h3 style="font-size: 1.15rem; font-weight: 700; margin-bottom: 1rem;">
-                        <i class="fa-solid fa-key" style="color: var(--warning-amber);"></i> Job Keyword Booster
-                    </h3>
-                    <p style="font-size: 0.88rem; color: var(--text-muted); margin-bottom: 10px;">
-                        Add these high-value resume-ready keywords to your experience bullet points:
-                    </p>
-                    <div class="skills-container" id="boostKeywordsContainer">
-                        <!-- Injected via JS -->
-                    </div>
-                </div>
-
-            </div>
-
-            <!-- Personalized Learning Roadmap -->
-            <div class="glass-card">
-                <h3 style="font-size: 1.3rem; font-weight: 700; margin-bottom: 0.5rem;">
-                    <i class="fa-solid fa-route" style="color: var(--accent-purple);"></i> Personalized Learning Roadmap
-                </h3>
-                <p style="font-size: 0.9rem; color: var(--text-muted);">Step-by-step 8-week guide to acquire missing competencies for target role</p>
-                
-                <div class="timeline" id="roadmapTimeline">
-                    <!-- Injected via JS -->
-                </div>
-            </div>
-
-            <!-- Recommended Projects -->
-            <div class="glass-card">
-                <h3 style="font-size: 1.2rem; font-weight: 700; margin-bottom: 1rem;">
-                    <i class="fa-solid fa-code-fork" style="color: var(--primary-cyan);"></i> Recommended Project Topics
-                </h3>
-                <ul id="recommendedProjectsList" style="padding-left: 1.2rem; color: var(--text-sub);">
-                    <!-- Injected via JS -->
-                </ul>
-            </div>
-
-        </div>
-        <!-- End of Tab Panel 1 -->
-
-        <!-- Tab Panel 2: Opportunity Radar -->
-        <div id="panel-radar" role="tabpanel" aria-labelledby="tab-radar" hidden>
-            
-            <!-- Radar Header -->
-            <div class="radar-header">
-                <div>
-                    <h2 class="radar-title">Opportunity Radar</h2>
-                    <p class="radar-subtitle">Centralized tracker for jobs, internships, hackathons, and fellowships</p>
-                </div>
-                <div class="radar-header-actions">
-                    <button type="button" class="btn-secondary" id="exportCsvBtn" title="Export tracked opportunities to CSV" aria-label="Export tracked opportunities to CSV">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-                        <span>Export CSV</span>
-                    </button>
-                    <button type="button" class="btn-primary" id="openAddModalBtn">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
-                        <span>Add opportunity</span>
-                    </button>
-                </div>
-            </div>
-
-            <!-- KPI Row (Exactly 4 cards) -->
-            <div class="kpi-grid" id="radarKpiGrid">
-                <div class="kpi-card" id="kpiTotal">
-                    <div class="kpi-label">Total Tracked</div>
-                    <div class="kpi-number" id="kpiTotalVal">0</div>
-                    <div class="kpi-subtext" id="kpiCategoryBreakdown">Job: 0 · Internship: 0 · Hackathon: 0 · Contest: 0</div>
-                </div>
-                <div class="kpi-card" id="kpiInProgress">
-                    <div class="kpi-label">In Progress</div>
-                    <div class="kpi-number" id="kpiInProgressVal">0</div>
-                    <div class="kpi-subtext" id="kpiInProgressBreakdown">0 Applied · 0 Under Review</div>
-                </div>
-                <div class="kpi-card" id="kpiInterviewing">
-                    <div class="kpi-label">Interviewing / Shortlisted</div>
-                    <div class="kpi-number" id="kpiInterviewingVal">0</div>
-                    <div class="kpi-subtext">Active screening & rounds</div>
-                </div>
-                <div class="kpi-card" id="kpiOffers">
-                    <div class="kpi-label">Offers / Wins</div>
-                    <div class="kpi-number" id="kpiOffersVal">0</div>
-                    <div class="kpi-subtext" id="kpiConversionRate">0.0% conversion</div>
-                </div>
-            </div>
-
-            <!-- Toolbar -->
-            <div class="toolbar">
-                <div class="search-box">
-                    <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                    <input type="text" id="opportunitySearch" class="search-input" placeholder="Search by title, company, platform..." aria-label="Search opportunities">
-                </div>
-                <div class="filter-chips" role="group" aria-label="Category filter">
-                    <button type="button" class="chip active" data-category="All">All</button>
-                    <button type="button" class="chip" data-category="Job">Job</button>
-                    <button type="button" class="chip" data-category="Internship">Internship</button>
-                    <button type="button" class="chip" data-category="Hackathon">Hackathon</button>
-                    <button type="button" class="chip" data-category="Contest / Fellowship">Contest</button>
-                </div>
-                <div class="toolbar-selects">
-                    <select id="statusFilter" class="toolbar-select" aria-label="Filter by status">
-                        <option value="All">All Statuses</option>
-                        <option value="Saved">Saved</option>
-                        <option value="Applied">Applied</option>
-                        <option value="Under Review">Under Review</option>
-                        <option value="Interviewing">Interviewing / Shortlisted</option>
-                        <option value="Offer">Offer / Selected</option>
-                        <option value="Rejected">Rejected</option>
-                    </select>
-                    <select id="sortSelect" class="toolbar-select" aria-label="Sort opportunities">
-                        <option value="updated">Recently updated</option>
-                        <option value="deadline">Deadline soonest</option>
-                        <option value="company">Company A-Z</option>
-                    </select>
-                </div>
-            </div>
-
-            <!-- Error Banner (Hidden by default) -->
-            <div id="radarErrorBanner" class="error-banner" hidden>
-                <span id="radarErrorMessage">Failed to load opportunities.</span>
-                <button type="button" class="btn-secondary" id="radarRetryBtn">Retry</button>
-            </div>
-
-            <!-- Opportunity Cards Container -->
-            <div id="opportunityCardsContainer" class="opportunities-grid" aria-live="polite">
-                <!-- Dynamically injected via app.js -->
-            </div>
-
-        </div>
-        <!-- End of Tab Panel 2 -->
-
     </div>
 
-    <!-- Add / Edit Opportunity Modal -->
-    <div id="opportunityModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle" hidden>
-        <div class="modal-box">
+    <!-- Auth Modal -->
+    <div id="authModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="authModalTitle" hidden>
+        <div class="modal-box modal-box-sm">
             <div class="modal-header">
-                <h3 class="modal-title" id="modalTitle">Add Opportunity</h3>
-                <button type="button" class="modal-close-btn" id="modalCloseBtn" aria-label="Close modal">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                <h3 class="modal-title" id="authModalTitle">Sign in to Career Compass</h3>
+                <button type="button" class="icon-btn" id="authModalCloseBtn" aria-label="Close authentication modal">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
+            <div class="modal-segment-tabs">
+                <button type="button" class="tab-btn active" id="authTabLogin">Sign in</button>
+                <button type="button" class="tab-btn" id="authTabRegister">Create account</button>
+            </div>
+            <div id="authModalErr" class="modal-error-banner" hidden role="alert"></div>
+            <form id="authForm">
+                <div class="form-group" id="authNameGroup" hidden>
+                    <label class="form-label" for="authFullName">Full name</label>
+                    <input type="text" id="authFullName" class="form-input" placeholder="Shikhar Maurya">
+                </div>
+                <div class="form-group" style="margin-top: 12px;">
+                    <label class="form-label" for="authEmail">Email address</label>
+                    <input type="email" id="authEmail" class="form-input" required placeholder="name@example.com">
+                </div>
+                <div class="form-group" style="margin-top: 12px;">
+                    <label class="form-label" for="authPassword">Password (minimum 8 characters)</label>
+                    <input type="password" id="authPassword" class="form-input" required minlength="8" placeholder="Password">
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-secondary" id="authCancelBtn">Cancel</button>
+                    <button type="submit" class="btn-primary" id="authSubmitBtn">Sign in</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Opportunity Detail Modal -->
+    <div id="oppDetailModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="oppDetailTitle" hidden>
+        <div class="modal-box modal-box-lg">
+            <div class="modal-header">
+                <div>
+                    <h3 class="modal-title" id="oppDetailTitle">Opportunity details</h3>
+                    <div id="oppDetailCompany" class="role-hint"></div>
+                </div>
+                <button type="button" class="icon-btn" id="oppDetailCloseBtn" aria-label="Close opportunity details">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
+            <div id="oppDetailBody"></div>
+        </div>
+    </div>
+
+    <!-- Sync Status Modal -->
+    <div id="syncStatusModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="syncModalTitle" hidden>
+        <div class="modal-box modal-box-lg">
+            <div class="modal-header">
+                <h3 class="modal-title" id="syncModalTitle">Source integrations and sync history</h3>
+                <button type="button" class="icon-btn" id="syncModalCloseBtn" aria-label="Close sync status dialog">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
+            <div id="syncStatusBody"></div>
+        </div>
+    </div>
+
+    <!-- Add / Edit Application Modal -->
+    <div id="applicationModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="appModalTitle" hidden>
+        <div class="modal-box modal-box-lg">
+            <div class="modal-header">
+                <h3 class="modal-title" id="appModalTitle">Add application</h3>
+                <button type="button" class="icon-btn" id="appModalCloseBtn" aria-label="Close application modal">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
                 </button>
             </div>
 
-            <div id="modalServerErr" class="modal-error-banner" hidden></div>
+            <div id="appModalServerErr" class="modal-error-banner" hidden role="alert"></div>
 
-            <form id="opportunityForm" novalidate>
-                <input type="hidden" id="oppFormId" value="">
+            <form id="applicationForm" novalidate>
+                <input type="hidden" id="appFormId" value="">
 
                 <div class="form-row">
                     <div class="form-group flex-1">
-                        <label class="form-label" for="oppTitle">Title <span class="required">*</span></label>
-                        <input type="text" id="oppTitle" class="form-input" placeholder="e.g. SDE Intern, SIH 2026" maxlength="150" required>
-                        <span class="field-error" id="errOppTitle"></span>
+                        <label class="form-label" for="appPosition">Position <span class="required">*</span></label>
+                        <input type="text" id="appPosition" class="form-input" maxlength="200" required placeholder="Software Engineer Intern">
                     </div>
                     <div class="form-group flex-1">
-                        <label class="form-label" for="oppCompany">Company / Organization <span class="required">*</span></label>
-                        <input type="text" id="oppCompany" class="form-input" placeholder="e.g. Google, AICTE, Unstop" maxlength="100" required>
-                        <span class="field-error" id="errOppCompany"></span>
+                        <label class="form-label" for="appCompany">Company <span class="required">*</span></label>
+                        <input type="text" id="appCompany" class="form-input" maxlength="120" required placeholder="Stripe">
                     </div>
                 </div>
 
                 <div class="form-row">
                     <div class="form-group flex-1">
-                        <label class="form-label" for="oppCategory">Category <span class="required">*</span></label>
-                        <select id="oppCategory" class="form-select" required>
-                            <option value="Job">Job</option>
-                            <option value="Internship" selected>Internship</option>
-                            <option value="Hackathon">Hackathon</option>
-                            <option value="Contest / Fellowship">Contest / Fellowship</option>
-                        </select>
-                        <span class="field-error" id="errOppCategory"></span>
-                    </div>
-                    <div class="form-group flex-1">
-                        <label class="form-label" for="oppPlatform">Platform</label>
-                        <input type="text" id="oppPlatform" class="form-input" list="platformOptions" placeholder="Direct" maxlength="50" value="Direct">
-                        <datalist id="platformOptions">
-                            <option value="LinkedIn">
-                            <option value="Unstop">
-                            <option value="Devpost">
-                            <option value="Internshala">
-                            <option value="Wellfound">
-                            <option value="Career Portal">
-                            <option value="Direct">
-                            <option value="Other">
-                        </datalist>
-                        <span class="field-error" id="errOppPlatform"></span>
-                    </div>
-                </div>
-
-                <div class="form-row">
-                    <div class="form-group flex-1">
-                        <label class="form-label" for="oppStatus">Status</label>
-                        <select id="oppStatus" class="form-select">
+                        <label class="form-label" for="appStatus">Current status</label>
+                        <select id="appStatus" class="form-select">
                             <option value="Saved">Saved</option>
-                            <option value="Applied" selected>Applied</option>
-                            <option value="Under Review">Under Review</option>
-                            <option value="Interviewing">Interviewing / Shortlisted</option>
-                            <option value="Offer">Offer / Selected</option>
+                            <option value="Preparing Application">Preparing Application</option>
+                            <option value="Applied">Applied</option>
+                            <option value="Online Assessment">Online Assessment</option>
+                            <option value="Interview Scheduled">Interview Scheduled</option>
+                            <option value="Interview Completed">Interview Completed</option>
+                            <option value="Offer Received">Offer Received</option>
                             <option value="Rejected">Rejected</option>
+                            <option value="Withdrawn">Withdrawn</option>
                         </select>
-                        <span class="field-error" id="errOppStatus"></span>
                     </div>
                     <div class="form-group flex-1">
-                        <label class="form-label" for="oppUrl">Opportunity URL</label>
-                        <input type="url" id="oppUrl" class="form-input" placeholder="https://..." maxlength="500">
-                        <span class="field-error" id="errOppUrl"></span>
+                        <label class="form-label" for="appPlatform">Original platform</label>
+                        <input type="text" id="appPlatform" class="form-input" maxlength="80" value="Direct">
                     </div>
                 </div>
 
                 <div class="form-row">
                     <div class="form-group flex-1">
-                        <label class="form-label" for="oppAppliedDate">Applied Date</label>
-                        <input type="date" id="oppAppliedDate" class="form-input">
-                        <span class="field-error" id="errOppAppliedDate"></span>
+                        <label class="form-label" for="appEmpType">Employment type</label>
+                        <select id="appEmpType" class="form-select">
+                            <option value="Internship">Internship</option>
+                            <option value="Full-time">Full-time</option>
+                            <option value="Part-time">Part-time</option>
+                            <option value="Contract">Contract</option>
+                            <option value="Freelance">Freelance</option>
+                            <option value="Apprenticeship">Apprenticeship</option>
+                            <option value="Fellowship">Fellowship</option>
+                            <option value="Graduate Program">Graduate Program</option>
+                            <option value="Unknown">Unknown</option>
+                        </select>
                     </div>
                     <div class="form-group flex-1">
-                        <label class="form-label" for="oppDeadline">Deadline</label>
-                        <input type="date" id="oppDeadline" class="form-input">
-                        <span class="field-error" id="errOppDeadline"></span>
+                        <label class="form-label" for="appWorkMode">Work mode</label>
+                        <select id="appWorkMode" class="form-select">
+                            <option value="Remote">Remote</option>
+                            <option value="Hybrid">Hybrid</option>
+                            <option value="On-site">On-site</option>
+                            <option value="Not specified">Not specified</option>
+                        </select>
                     </div>
                     <div class="form-group flex-1">
-                        <label class="form-label" for="oppInterviewDate">Interview Date</label>
-                        <input type="date" id="oppInterviewDate" class="form-input">
-                        <span class="field-error" id="errOppInterviewDate"></span>
+                        <label class="form-label" for="appLocation">Location</label>
+                        <input type="text" id="appLocation" class="form-input" maxlength="150" placeholder="Bengaluru or Remote">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appUrl">Application URL</label>
+                        <input type="url" id="appUrl" class="form-input" placeholder="https://">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appStatusNote">Status transition note</label>
+                        <input type="text" id="appStatusNote" class="form-input" maxlength="500" placeholder="Reason or round summary">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appAppliedDate">Applied date</label>
+                        <input type="date" id="appAppliedDate" class="form-input">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appDeadline">Deadline</label>
+                        <input type="date" id="appDeadline" class="form-input">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appAssessmentDate">Assessment date</label>
+                        <input type="date" id="appAssessmentDate" class="form-input">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appInterviewDate">Interview date</label>
+                        <input type="date" id="appInterviewDate" class="form-input">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appFollowUpDate">Follow-up reminder</label>
+                        <input type="date" id="appFollowUpDate" class="form-input">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appRecruiterName">Recruiter name</label>
+                        <input type="text" id="appRecruiterName" class="form-input" maxlength="120">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appRecruiterEmail">Recruiter email</label>
+                        <input type="text" id="appRecruiterEmail" class="form-input" maxlength="150">
+                    </div>
+                    <div class="form-group flex-1">
+                        <label class="form-label" for="appOfferDetails">Offer details</label>
+                        <input type="text" id="appOfferDetails" class="form-input" maxlength="1500" placeholder="Compensation or start date">
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label class="form-label" for="oppNotes">Notes</label>
-                    <textarea id="oppNotes" class="form-textarea" rows="3" placeholder="Interview rounds, referral details, team info..." maxlength="2000"></textarea>
-                    <span class="field-error" id="errOppNotes"></span>
+                    <label class="form-label" for="appNotes">Notes</label>
+                    <textarea id="appNotes" class="form-textarea" rows="2" maxlength="3000" placeholder="Preparation notes or interview topics"></textarea>
+                </div>
+
+                <div id="appHistorySection" class="app-history-section" hidden>
+                    <h4 class="sub-heading">Status history</h4>
+                    <div id="appHistoryList" class="app-history-list"></div>
                 </div>
 
                 <div class="modal-footer">
-                    <button type="button" class="btn-secondary" id="modalCancelBtn">Cancel</button>
-                    <button type="submit" class="btn-primary" id="oppSubmitBtn">Save Opportunity</button>
+                    <button type="button" class="btn-secondary" id="appModalCancelBtn">Cancel</button>
+                    <button type="submit" class="btn-primary" id="appSubmitBtn">Save application</button>
                 </div>
             </form>
         </div>
     </div>
 
-    <!-- Floating AI Career Chatbot Drawer Widget -->
-    <div class="chat-drawer-toggle" id="chatToggle" title="Open AI Career Mentor">
-        <i class="fa-solid fa-robot"></i>
+    <!-- Accessible Delete Confirmation Modal -->
+    <div id="deleteConfirmModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="deleteModalTitle" hidden>
+        <div class="modal-box modal-box-sm">
+            <div class="modal-header">
+                <h3 class="modal-title" id="deleteModalTitle">Delete application</h3>
+                <button type="button" class="icon-btn" id="deleteModalCloseBtn" aria-label="Close confirmation dialog">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+            </div>
+            <p id="deleteModalDesc" class="role-hint" style="font-size: 0.92rem; line-height: 1.5;"></p>
+            <div class="modal-footer">
+                <button type="button" class="btn-secondary" id="deleteCancelBtn">Cancel</button>
+                <button type="button" class="btn-danger" id="deleteConfirmBtn">Delete</button>
+            </div>
+        </div>
     </div>
 
-    <div class="chat-box" id="chatBox">
+    <!-- Career Mentor Slide-over Drawer (Docked cleanly, zero overlap) -->
+    <div class="chat-box" id="chatBox" role="dialog" aria-label="Career Mentor">
         <div class="chat-header">
-            <span><i class="fa-solid fa-robot" style="color: var(--primary-cyan);"></i> Career Compass AI Mentor</span>
-            <i class="fa-solid fa-xmark" id="chatClose" style="cursor: pointer;"></i>
+            <span>Career Mentor</span>
+            <button type="button" class="icon-btn" id="chatClose" aria-label="Close Career Mentor">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
         </div>
         <div class="chat-messages" id="chatMessages">
             <div class="msg msg-bot">
-                Hello! I am your AI Career Mentor. Ask me about interview prep, technical questions, or how to improve your resume score!
+                Ask about interview preparation, role roadmaps, or ATS resume improvements
             </div>
         </div>
+        <div class="chat-quick-prompts" id="chatQuickPrompts">
+            <button type="button" class="chat-chip" data-prompt="How can I improve my ATS resume score?">ATS tips</button>
+            <button type="button" class="chat-chip" data-prompt="How can I prepare for technical interviews?">Interview prep</button>
+            <button type="button" class="chat-chip" data-prompt="Give me an 8-week learning roadmap for my target role.">Study plan</button>
+        </div>
         <div class="chat-input-area">
-            <input type="text" class="chat-input" id="chatInput" placeholder="Ask AI mentor a question...">
-            <button class="chat-send-btn" id="chatSendBtn"><i class="fa-solid fa-paper-plane"></i></button>
+            <input type="text" class="chat-input" id="chatInput" placeholder="Ask a question" aria-label="Ask Career Mentor">
+            <button type="button" class="btn-primary btn-sm" id="chatSendBtn" aria-label="Send message">Send</button>
         </div>
     </div>
 
-    <!-- Application Script -->
     <script src="{{ url_for('static', filename='js/app.js') }}"></script>
 </body>
 </html>
