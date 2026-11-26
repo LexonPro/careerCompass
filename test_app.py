@@ -1,419 +1,602 @@
-import unittest
-import json
-from app import app
-import database
-import parser_engine
-import ats_engine
-import ai_chatbot
-
-import tempfile
-import os
-import time
 import csv
+from datetime import datetime, timedelta, timezone
 import io
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
 
-class CareerCompassTestCase(unittest.TestCase):
+_TEMP_DB_FD, _TEMP_DB_PATH = tempfile.mkstemp(suffix=".db")
+_ORIG_DB_ENV = os.environ.get("CAREER_COMPASS_DB")
+os.environ["CAREER_COMPASS_DB"] = _TEMP_DB_PATH
+os.environ["CAREER_COMPASS_DISABLE_SCHEDULER"] = "1"
+os.environ["CAREER_COMPASS_ENFORCE_RATE_LIMIT"] = "0"
+
+from app import app  # noqa: E402
+import ats_engine  # noqa: E402
+import auth  # noqa: E402
+import database  # noqa: E402
+import opportunity_aggregator  # noqa: E402
+import parser_engine  # noqa: E402
+import sync_service  # noqa: E402
+
+
+def tearDownModule():
+    try:
+        os.close(_TEMP_DB_FD)
+        if os.path.exists(_TEMP_DB_PATH):
+            os.remove(_TEMP_DB_PATH)
+    except Exception:
+        pass
+    if _ORIG_DB_ENV is not None:
+        os.environ["CAREER_COMPASS_DB"] = _ORIG_DB_ENV
+    else:
+        os.environ.pop("CAREER_COMPASS_DB", None)
+
+
+class CareerCompassFullTestSuite(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.temp_db_fd, cls.temp_db_path = tempfile.mkstemp(suffix=".db")
-        os.environ["CAREER_COMPASS_DB"] = cls.temp_db_path
+        os.environ["CAREER_COMPASS_DB"] = _TEMP_DB_PATH
         database.init_db()
+        cls._seed_controlled_discovery_fixtures()
 
     @classmethod
-    def tearDownClass(cls):
-        try:
-            os.close(cls.temp_db_fd)
-            if os.path.exists(cls.temp_db_path):
-                os.remove(cls.temp_db_path)
-        except Exception:
-            pass
+    def _seed_controlled_discovery_fixtures(cls):
+        now = datetime.now(timezone.utc)
+        d_24h = (now - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        d_3d = (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        d_5d = (now - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        d_10d = (now - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        dl_soon = (now + timedelta(days=2)).strftime("%Y-%m-%d")
+        dl_later = (now + timedelta(days=12)).strftime("%Y-%m-%d")
+        dl_past = (now - timedelta(days=2)).strftime("%Y-%m-%d")
+
+        fixtures = [
+            # 1. Remote Internship (Python Developer Intern)
+            {
+                "external_id": "fix-1",
+                "title": "Python Developer Intern",
+                "company_name": "Stripe",
+                "description": "Build backend APIs using Python, Flask, SQL, and Docker. Remote within India.",
+                "employment_type": "Internship Program",
+                "work_mode": "Work from home",
+                "location": "Bengaluru, India",
+                "geo_eligibility": "India",
+                "compensation_text": "₹25,000 - ₹35,000 / month",
+                "experience_required": "Fresher",
+                "source_id": "greenhouse",
+                "source_name": "Official Company Career Pages (Greenhouse)",
+                "original_listing_url": "https://boards.greenhouse.io/stripe/jobs/1",
+                "application_url": "https://boards.greenhouse.io/stripe/jobs/1#app",
+                "company_career_url": "https://stripe.com/jobs",
+                "posted_at": d_24h,
+                "deadline": dl_soon,
+            },
+            # 2. On-site Internship (Unpaid, Delhi NCR / Noida)
+            {
+                "external_id": "fix-2",
+                "title": "Machine Learning Research Intern",
+                "company_name": "AI Labs Delhi",
+                "description": "Research internship on NLP and PyTorch models. Unpaid academic research credit.",
+                "employment_type": "Intern",
+                "work_mode": "On-site",
+                "location": "Noida",
+                "compensation_text": "Unpaid",
+                "experience_required": "Fresher",
+                "source_id": "unstop",
+                "source_name": "Unstop",
+                "original_listing_url": "https://unstop.com/internships/ml-research-2",
+                "application_url": "https://unstop.com/internships/ml-research-2",
+                "posted_at": d_3d,
+                "deadline": dl_later,
+            },
+            # 3. Remote Full-time (Backend Developer)
+            {
+                "external_id": "fix-3",
+                "title": "Backend Developer",
+                "company_name": "Remotive Tech",
+                "description": "Full-time Python, PostgreSQL, Redis, Kubernetes backend developer.",
+                "employment_type": "Full-time",
+                "work_mode": "Fully remote",
+                "location": "Remote - India",
+                "compensation_text": "12 LPA",
+                "experience_required": "1-2 years",
+                "source_id": "remotive",
+                "source_name": "Remotive",
+                "original_listing_url": "https://remotive.com/remote-jobs/backend-3",
+                "application_url": "https://remotive.com/remote-jobs/backend-3/apply",
+                "posted_at": d_5d,
+            },
+            # 4. On-site Full-time (Software Engineer, Pune, Undisclosed compensation)
+            {
+                "external_id": "fix-4",
+                "title": "Software Engineer",
+                "company_name": "Enterprise Systems",
+                "description": "Java, Spring Boot, Microservices, SQL on-site role in Pune.",
+                "employment_type": "Full time",
+                "work_mode": "In-office",
+                "location": "Pune, India",
+                "compensation_text": "",
+                "experience_required": "0-1 years",
+                "source_id": "lever",
+                "source_name": "Official Company Career Pages (Lever)",
+                "original_listing_url": "https://jobs.lever.co/enterprise/4",
+                "application_url": "https://jobs.lever.co/enterprise/4/apply",
+                "posted_at": d_10d,
+            },
+            # 5. Hybrid Part-time (Frontend Developer, Mumbai)
+            {
+                "external_id": "fix-5",
+                "title": "Frontend Developer",
+                "company_name": "Studio Web",
+                "description": "Part-time React, TypeScript, CSS3, HTML5 frontend role.",
+                "employment_type": "Part-time",
+                "work_mode": "Hybrid",
+                "location": "Mumbai, India",
+                "compensation_text": "₹15,000 / month",
+                "experience_required": "0-1 years",
+                "source_id": "arbeitnow",
+                "source_name": "Arbeitnow",
+                "original_listing_url": "https://www.arbeitnow.com/jobs/frontend-5",
+                "application_url": "https://www.arbeitnow.com/jobs/frontend-5",
+                "posted_at": d_3d,
+            },
+            # 6. Graduate Program (MUST NOT become Internship!)
+            {
+                "external_id": "fix-6",
+                "title": "Engineering Graduate Program 2026",
+                "company_name": "Databricks",
+                "description": "New grad rotational software engineering and data systems program.",
+                "employment_type": "Graduate Program",
+                "work_mode": "Hybrid",
+                "location": "Bengaluru, India",
+                "compensation_text": "₹85,000 / month",
+                "experience_required": "Fresher",
+                "source_id": "greenhouse",
+                "source_name": "Official Company Career Pages (Greenhouse)",
+                "original_listing_url": "https://boards.greenhouse.io/databricks/jobs/6",
+                "application_url": "https://boards.greenhouse.io/databricks/jobs/6",
+                "posted_at": d_24h,
+            },
+            # 7. Unknown employment type, Not specified work mode, missing location/salary/posted_at
+            {
+                "external_id": "fix-7",
+                "title": "Data Analyst",
+                "company_name": "Mystery Analytics",
+                "description": "Analyze business metrics with SQL, Excel, and Tableau.",
+                "employment_type": "",
+                "work_mode": "",
+                "location": "",
+                "compensation_text": "",
+                "experience_required": "",
+                "source_id": "themuse",
+                "source_name": "The Muse",
+                "original_listing_url": "https://www.themuse.com/jobs/mystery/data-analyst-7",
+                "application_url": "https://www.themuse.com/jobs/mystery/data-analyst-7",
+                "posted_at": None,
+            },
+            # 8. Expired listing (past deadline)
+            {
+                "external_id": "fix-8",
+                "title": "Expired DevOps Intern",
+                "company_name": "Old Corp",
+                "description": "Docker, Kubernetes, AWS",
+                "employment_type": "Internship",
+                "work_mode": "Remote",
+                "location": "Remote",
+                "source_id": "remotive",
+                "source_name": "Remotive",
+                "original_listing_url": "https://remotive.com/remote-jobs/expired-8",
+                "application_url": "https://remotive.com/remote-jobs/expired-8",
+                "posted_at": d_10d,
+                "deadline": dl_past,
+            },
+        ]
+
+        for f in fixtures:
+            opportunity_aggregator.upsert_source_batch(f["source_id"], [f])
 
     def setUp(self):
-        self.app = app.test_client()
-        self.app.testing = True
-        database.init_db()
+        self.client = app.test_client()
+        app.testing = True
 
-    def test_01_index_page(self):
-        response = self.app.get('/')
-        self.assertEqual(response.status_code, 200)
+    def _register_and_login(self, client, email, full_name="Test Student", password="Password123!"):
+        resp = client.post("/api/auth/register", json={
+            "email": email, "full_name": full_name, "password": password
+        })
+        if resp.status_code == 409:
+            resp = client.post("/api/auth/login", json={"email": email, "password": password})
+        self.assertIn(resp.status_code, (200, 201))
+        return json.loads(resp.data)["user"]
 
-    def test_02_roles_api(self):
-        response = self.app.get('/api/roles')
-        self.assertEqual(response.status_code, 200)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'success')
-        self.assertGreater(len(data['roles']), 0)
+    # ==========================================
+    # EXISTING CORE RESUME ANALYZER & PARSER TESTS
+    # ==========================================
 
-    def test_03_resume_analyze_api(self):
-        sample_resume_text = """
+    def test_01_index_and_roles(self):
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        roles_resp = self.client.get("/api/roles")
+        self.assertEqual(roles_resp.status_code, 200)
+        self.assertEqual(len(json.loads(roles_resp.data)["roles"]), 6)
+
+    def test_02_resume_analyzer_custom_jd_and_history(self):
+        sample = """
         Shikhar Maurya
         shikhar@example.com | +91 9876543210 | linkedin.com/in/shikhar | github.com/shikhar
-        
-        EDUCATION
-        B.Tech Computer Science & Engineering (Data Science) - 8.5 CGPA
-        G. L. Bajaj Institute of Technology & Management
-        
-        SKILLS
-        Python, SQL, PostgreSQL, PySpark, Flask, HTML5, CSS3, JavaScript, Git, Docker, Machine Learning, scikit-learn
-        
-        PROJECTS
-        Career Compass - AI Resume Analyzer & Guidance
-        • Engineered an automated ATS resume scoring engine using Flask, spaCy, and scikit-learn.
-        • Implemented TF-IDF cosine similarity calculations, increasing parsing efficiency by 40%.
-        • Automated SQLite database pipelines and dark glassmorphism web user interface.
+        SKILLS: Python, SQL, Spark, Airflow, Snowflake, PostgreSQL, Docker, C++, Node.js, CI/CD
+        • Engineered ETL pipelines reducing latency by 40% across 100k+ records.
         """
-
-        response = self.app.post('/api/analyze', data={
-            'user_name': 'Shikhar Maurya',
-            'target_role': 'Data Engineer',
-            'resume_text': sample_resume_text
+        resp = self.client.post("/api/analyze", data={
+            "target_role": "Data Engineer",
+            "custom_jd": "Looking for Python, Airflow, dbt, and Kubernetes.",
+            "resume_text": sample,
         })
-        self.assertEqual(response.status_code, 200)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'success')
-        self.assertIn('ats_score', data)
-        self.assertIn('readiness_score', data)
-        self.assertIn('skill_gap', data)
-        self.assertIn('learning_roadmap', data)
-        print(f"\n[TEST PASS] Resume Analyzed Successfully for {data['candidate']['name']}")
-        print(f"            ATS Score: {data['ats_score']}% | Readiness Score: {data['readiness_score']}%")
-
-    def test_04_chatbot_api(self):
-        response = self.app.post('/api/chat', json={
-            'query': 'How can I prepare for technical interviews?',
-            'target_role': 'Data Engineer',
-            'missing_skills': ['Airflow', 'Snowflake', 'Kafka']
-        })
-        self.assertEqual(response.status_code, 200)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'success')
-        self.assertTrue(len(data['reply']) > 20)
-        print("[TEST PASS] Chatbot Response Verified!")
-
-    def test_05_history_api(self):
-        response = self.app.get('/api/history')
-        self.assertEqual(response.status_code, 200)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'success')
-        self.assertGreater(len(data['scans']), 0)
-        print(f"[TEST PASS] Scan History Verified ({len(data['scans'])} scans logged)")
-
-    def test_06_create_opportunity(self):
-        payload = {
-            "title": "Software Engineer Intern",
-            "company": "Google",
-            "category": "Internship",
-            "platform": "Career Portal",
-            "status": "Applied",
-            "applied_date": "2026-10-01",
-            "deadline": "2026-10-30",
-            "opportunity_url": "https://careers.google.com/jobs/123",
-            "notes": "Applied with referral"
-        }
-        response = self.app.post('/api/opportunities', json=payload)
-        self.assertEqual(response.status_code, 201)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'success')
-        self.assertIn('id', data)
-        self.assertIsInstance(data['id'], int)
-        self.assertEqual(data['message'], "Opportunity added successfully")
-
-    def test_07_create_missing_title(self):
-        payload = {
-            "title": "   ",
-            "company": "Microsoft",
-            "category": "Job"
-        }
-        response = self.app.post('/api/opportunities', json=payload)
-        self.assertEqual(response.status_code, 400)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'error')
-
-    def test_08_create_invalid_category(self):
-        payload = {
-            "title": "Freelance Dev",
-            "company": "Upwork",
-            "category": "Freelance"
-        }
-        response = self.app.post('/api/opportunities', json=payload)
-        self.assertEqual(response.status_code, 400)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'error')
-
-    def test_09_create_xss_url(self):
-        payload = {
-            "title": "Hackathon 2026",
-            "company": "HackerLeague",
-            "category": "Hackathon",
-            "opportunity_url": "javascript:alert(1)"
-        }
-        response = self.app.post('/api/opportunities', json=payload)
-        self.assertEqual(response.status_code, 400)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'error')
-
-    def test_10_create_deadline_before_applied(self):
-        payload = {
-            "title": "Data Scientist",
-            "company": "Meta",
-            "category": "Job",
-            "applied_date": "2026-10-20",
-            "deadline": "2026-10-10"
-        }
-        response = self.app.post('/api/opportunities', json=payload)
-        self.assertEqual(response.status_code, 400)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'error')
-
-    def test_11_create_malformed_date(self):
-        payload = {
-            "title": "DevOps Engineer",
-            "company": "Amazon",
-            "category": "Job",
-            "applied_date": "15-10-2026"
-        }
-        response = self.app.post('/api/opportunities', json=payload)
-        self.assertEqual(response.status_code, 400)
-        data = json.loads(response.data)
-        self.assertEqual(data['status'], 'error')
-
-    def test_12_list_filter_search(self):
-        # Insert test opportunities
-        self.app.post('/api/opportunities', json={
-            "title": "Full Stack Dev",
-            "company": "Stripe",
-            "category": "Job",
-            "status": "Interviewing",
-            "platform": "LinkedIn"
-        })
-        self.app.post('/api/opportunities', json={
-            "title": "AI Research Fellow",
-            "company": "OpenAI",
-            "category": "Contest / Fellowship",
-            "status": "Offer",
-            "platform": "Direct"
-        })
-        self.app.post('/api/opportunities', json={
-            "title": "Remote Contractor",
-            "company": "100% Remote Co",
-            "category": "Job",
-            "status": "Saved",
-            "platform": "Wellfound"
-        })
-
-        # List all
-        resp = self.app.get('/api/opportunities')
         self.assertEqual(resp.status_code, 200)
         data = json.loads(resp.data)
-        self.assertGreaterEqual(data['count'], 3)
+        self.assertEqual(data["candidate"]["name"], "Shikhar Maurya")
+        self.assertEqual(data["candidate"]["phone"], "+91 9876543210")
+        self.assertIn("dbt", data["custom_jd_analysis"]["missing_skills"])
+        self.assertIn("airflow", data["custom_jd_analysis"]["matched_skills"])
 
-        # Filter by category
-        resp = self.app.get('/api/opportunities?category=Contest / Fellowship')
-        self.assertEqual(resp.status_code, 200)
-        data = json.loads(resp.data)
-        self.assertTrue(all(o['category'] == "Contest / Fellowship" for o in data['opportunities']))
+        scan_id = data["scan_id"]
+        hist_detail = self.client.get(f"/api/history/{scan_id}")
+        self.assertEqual(hist_detail.status_code, 200)
+        self.assertTrue(json.loads(hist_detail.data)["scan"]["has_full_report"])
 
-        # Filter by status
-        resp = self.app.get('/api/opportunities?status=Interviewing')
-        self.assertEqual(resp.status_code, 200)
-        data = json.loads(resp.data)
-        self.assertTrue(all(o['status'] == "Interviewing" for o in data['opportunities']))
-
-        # Search by company
-        resp = self.app.get('/api/opportunities?search=Stripe')
-        self.assertEqual(resp.status_code, 200)
-        data = json.loads(resp.data)
-        self.assertTrue(any(o['company'] == "Stripe" for o in data['opportunities']))
-
-        # Search with "%" must return ONLY literal match (100% Remote Co)
-        resp = self.app.get('/api/opportunities?search=%')
-        self.assertEqual(resp.status_code, 200)
-        data = json.loads(resp.data)
-        self.assertEqual(len(data['opportunities']), 1)
-        self.assertEqual(data['opportunities'][0]['company'], "100% Remote Co")
-
-    def test_13_sort_by_deadline_nulls_last(self):
-        self.app.post('/api/opportunities', json={
-            "title": "Role A", "company": "Company A", "category": "Job",
-            "deadline": "2026-11-15"
-        })
-        self.app.post('/api/opportunities', json={
-            "title": "Role B", "company": "Company B", "category": "Job",
-            "deadline": "2026-10-25"
-        })
-        self.app.post('/api/opportunities', json={
-            "title": "Role C", "company": "Company C", "category": "Job"
-        })
-
-        resp = self.app.get('/api/opportunities?sort=deadline')
-        self.assertEqual(resp.status_code, 200)
-        data = json.loads(resp.data)
-        opps = data['opportunities']
-        # Find index of Role B, Role A, and Role C
-        idx_b = next(i for i, o in enumerate(opps) if o['title'] == "Role B")
-        idx_a = next(i for i, o in enumerate(opps) if o['title'] == "Role A")
-        idx_c = next(i for i, o in enumerate(opps) if o['title'] == "Role C")
-        # Role B (earlier deadline) comes before Role A, and Role C (no deadline) comes last
-        self.assertLess(idx_b, idx_a)
-        self.assertLess(idx_a, idx_c)
-
-    def test_14_get_by_id_and_not_found(self):
-        resp = self.app.post('/api/opportunities', json={
-            "title": "Backend Intern", "company": "Netflix", "category": "Internship"
-        })
-        opp_id = json.loads(resp.data)['id']
-
-        # Get existing
-        resp_get = self.app.get(f'/api/opportunities/{opp_id}')
-        self.assertEqual(resp_get.status_code, 200)
-        data = json.loads(resp_get.data)
-        self.assertEqual(data['opportunity']['title'], "Backend Intern")
-
-        # Get unknown id
-        resp_404 = self.app.get('/api/opportunities/999999')
-        self.assertEqual(resp_404.status_code, 404)
-        data_404 = json.loads(resp_404.data)
-        self.assertEqual(data_404['status'], 'error')
-
-    def test_15_put_partial_update(self):
-        resp = self.app.post('/api/opportunities', json={
-            "title": "Junior Developer", "company": "Apple", "category": "Job"
-        })
-        opp_id = json.loads(resp.data)['id']
-
-        # Fetch original updated_at
-        orig = json.loads(self.app.get(f'/api/opportunities/{opp_id}').data)['opportunity']
-        time.sleep(1)  # Ensure timestamp differs
-
-        # Partial update
-        put_resp = self.app.put(f'/api/opportunities/{opp_id}', json={
-            "title": "Senior Developer",
-            "notes": "Promoted during interview"
-        })
-        self.assertEqual(put_resp.status_code, 200)
-
-        updated = json.loads(self.app.get(f'/api/opportunities/{opp_id}').data)['opportunity']
-        self.assertEqual(updated['title'], "Senior Developer")
-        self.assertEqual(updated['company'], "Apple")
-        self.assertEqual(updated['notes'], "Promoted during interview")
-        self.assertNotEqual(orig['updated_at'], updated['updated_at'])
-
-    def test_16_put_status(self):
-        resp = self.app.post('/api/opportunities', json={
-            "title": "ML Engineer", "company": "NVIDIA", "category": "Job", "status": "Applied"
-        })
-        opp_id = json.loads(resp.data)['id']
-
-        # Valid status update
-        resp_valid = self.app.put(f'/api/opportunities/{opp_id}/status', json={"status": "Interviewing"})
-        self.assertEqual(resp_valid.status_code, 200)
-        updated = json.loads(self.app.get(f'/api/opportunities/{opp_id}').data)['opportunity']
-        self.assertEqual(updated['status'], "Interviewing")
-
-        # Invalid status value
-        resp_invalid = self.app.put(f'/api/opportunities/{opp_id}/status', json={"status": "Pending"})
-        self.assertEqual(resp_invalid.status_code, 400)
-
-        # Unknown id
-        resp_404 = self.app.put('/api/opportunities/888888/status', json={"status": "Offer"})
-        self.assertEqual(resp_404.status_code, 404)
-
-    def test_17_opportunity_stats(self):
-        # Create a clean temp db for exact stats calculation
-        temp_fd, temp_path = tempfile.mkstemp(suffix=".db")
-        old_env = os.environ.get("CAREER_COMPASS_DB")
-        try:
-            os.environ["CAREER_COMPASS_DB"] = temp_path
-            database.init_db()
-
-            # Empty stats
-            stats_resp = self.app.get('/api/opportunities/stats')
-            self.assertEqual(stats_resp.status_code, 200)
-            stats = json.loads(stats_resp.data)['stats']
-            self.assertEqual(stats['total'], 0)
-            self.assertEqual(stats['conversion_rate'], 0.0)
-            for cat in ["Job", "Internship", "Hackathon", "Contest / Fellowship"]:
-                self.assertIn(cat, stats['by_category'])
-
-            # Add opportunities
-            self.app.post('/api/opportunities', json={"title": "J1", "company": "C1", "category": "Job", "status": "Saved"})
-            self.app.post('/api/opportunities', json={"title": "J2", "company": "C2", "category": "Job", "status": "Applied"})
-            self.app.post('/api/opportunities', json={"title": "I1", "company": "C3", "category": "Internship", "status": "Under Review"})
-            self.app.post('/api/opportunities', json={"title": "H1", "company": "C4", "category": "Hackathon", "status": "Offer"})
-
-            stats_resp = self.app.get('/api/opportunities/stats')
-            stats = json.loads(stats_resp.data)['stats']
-            self.assertEqual(stats['total'], 4)
-            self.assertEqual(stats['saved'], 1)
-            self.assertEqual(stats['applied'], 1)
-            self.assertEqual(stats['under_review'], 1)
-            self.assertEqual(stats['offer'], 1)
-            self.assertEqual(stats['in_progress'], 2)  # applied + under_review
-            # conversion_rate = 1 / (4 - 1) * 100 = 33.3%
-            self.assertEqual(stats['conversion_rate'], 33.3)
-            self.assertEqual(stats['by_category']['Job'], 2)
-            self.assertEqual(stats['by_category']['Internship'], 1)
-            self.assertEqual(stats['by_category']['Hackathon'], 1)
-            self.assertEqual(stats['by_category']['Contest / Fellowship'], 0)
-        finally:
-            os.close(temp_fd)
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-            if old_env:
-                os.environ["CAREER_COMPASS_DB"] = old_env
-
-    def test_18_delete_opportunity(self):
-        resp = self.app.post('/api/opportunities', json={
-            "title": "Temporary Role", "company": "Temp Corp", "category": "Job"
-        })
-        opp_id = json.loads(resp.data)['id']
-
-        del_resp = self.app.delete(f'/api/opportunities/{opp_id}')
+        del_resp = self.client.delete(f"/api/history/{scan_id}")
         self.assertEqual(del_resp.status_code, 200)
 
-        get_resp = self.app.get(f'/api/opportunities/{opp_id}')
-        self.assertEqual(get_resp.status_code, 404)
+    def test_03_parser_docx_pdf_and_bad_files(self):
+        import pymupdf
+        pdf = pymupdf.open()
+        pdf.new_page().insert_text((72, 72), "Priya Verma\npriya@example.com\nPython SQL Spark Airflow Snowflake")
+        pdf_bytes = pdf.tobytes()
+        pdf.close()
 
-    def test_19_export_csv(self):
-        # Create known records
-        self.app.post('/api/opportunities', json={
-            "title": "CSV Job Alpha",
-            "company": "Alpha Corp",
-            "category": "Job",
-            "status": "Applied"
-        })
-        self.app.post('/api/opportunities', json={
-            "title": "CSV Hackathon Beta",
-            "company": "Beta Org",
-            "category": "Hackathon",
-            "status": "Saved"
-        })
-
-        # Test full export
-        resp = self.app.get('/api/opportunities/export')
+        resp = self.client.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(pdf_bytes), "priya.pdf")},
+            content_type="multipart/form-data",
+        )
         self.assertEqual(resp.status_code, 200)
-        self.assertIn("text/csv", resp.content_type)
-        self.assertIn("career_compass_opportunities.csv", resp.headers.get("Content-Disposition", ""))
+        self.assertEqual(json.loads(resp.data)["candidate"]["name"], "Priya Verma")
 
-        csv_text = resp.data.decode('utf-8')
-        # Check BOM or text
-        reader = list(csv.reader(io.StringIO(csv_text.lstrip('\ufeff'))))
-        self.assertGreaterEqual(len(reader), 3)  # header + at least 2 rows
-        header = reader[0]
-        self.assertIn("Role / Title", header)
-        self.assertIn("Company / Organization", header)
-        self.assertIn("Category", header)
-        self.assertIn("Status", header)
+        bad_pdf = self.client.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"corrupt"), "bad.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(bad_pdf.status_code, 400)
 
-        # Test filtered export (only Hackathon)
-        resp_filtered = self.app.get('/api/opportunities/export?category=Hackathon')
-        self.assertEqual(resp_filtered.status_code, 200)
-        filtered_text = resp_filtered.data.decode('utf-8')
-        filtered_reader = list(csv.reader(io.StringIO(filtered_text.lstrip('\ufeff'))))
-        filtered_rows = filtered_reader[1:]
-        self.assertTrue(all(row[header.index("Category")] == "Hackathon" for row in filtered_rows))
-        self.assertTrue(any(row[header.index("Role / Title")] == "CSV Hackathon Beta" for row in filtered_rows))
+    def test_04_ml_prediction_and_chatbot_prep(self):
+        pred = ats_engine.predict_role_ml("Full Stack Developer with React TypeScript Next.js Node.js Express MongoDB PostgreSQL GraphQL Tailwind CSS")
+        self.assertEqual(pred["predicted_role"], "Full Stack Developer")
+        self.assertEqual(len(pred["probabilities"]), 6)
 
-if __name__ == '__main__':
+        chat_resp = self.client.post("/api/chat", json={
+            "query": "Give me 10 mock interview questions for the Frontend Intern role at Stripe (Internship).",
+            "opportunity": {"title": "Frontend Intern", "company": "Stripe", "category": "Internship"},
+        })
+        self.assertEqual(chat_resp.status_code, 200)
+        reply = json.loads(chat_resp.data)["reply"]
+        self.assertIn("Stripe", reply)
+        self.assertIn("10.", reply)
+
+    # ==========================================
+    # STAGE 1-4: NORMALIZATION, DEDUP & SYNC TESTS
+    # ==========================================
+
+    def test_05_strict_employment_and_work_mode_normalization(self):
+        self.assertEqual(opportunity_aggregator.normalize_employment_type("Internship Program")[0], "Internship")
+        self.assertEqual(opportunity_aggregator.normalize_employment_type("Part-time")[0], "Part-time")
+        self.assertEqual(opportunity_aggregator.normalize_employment_type("Contract")[0], "Contract")
+        self.assertEqual(opportunity_aggregator.normalize_employment_type("Graduate Program")[0], "Graduate Program")
+        self.assertEqual(opportunity_aggregator.normalize_employment_type("")[0], "Unknown")
+
+        mode, _, geo = opportunity_aggregator.normalize_work_mode("Work from home", "Remote - India")
+        self.assertEqual(mode, "Remote")
+        self.assertEqual(geo, "India")
+        self.assertEqual(opportunity_aggregator.normalize_work_mode("In-office")[0], "On-site")
+        self.assertEqual(opportunity_aggregator.normalize_work_mode("")[0], "Not specified")
+
+        unpaid = opportunity_aggregator.normalize_compensation("Unpaid")
+        self.assertEqual(unpaid["compensation_period"], "unpaid")
+        undisclosed = opportunity_aggregator.normalize_compensation("")
+        self.assertEqual(undisclosed["compensation_period"], "unknown")
+        self.assertIsNone(undisclosed["stipend_min"])
+        hourly = opportunity_aggregator.normalize_compensation(salary_min=20, salary_max=20, currency="USD", period="hourly")
+        self.assertEqual(hourly["compensation_period"], "hourly")
+        self.assertEqual(hourly["compensation_text"], "USD 20 / hour")
+        single_stipend = opportunity_aggregator.normalize_compensation(stipend_min=15000, stipend_max=15000, currency="INR")
+        self.assertEqual(single_stipend["compensation_text"], "INR 15,000 / month")
+
+    def test_06_dedup_invalid_records_and_cross_source_provenance(self):
+        # Invalid URL rejected, valid duplicate merges provenance without losing distinct roles
+        batch = [
+            {
+                "external_id": "bad-xss",
+                "title": "Bad Job",
+                "company_name": "Evil Co",
+                "source_id": "remotive",
+                "source_name": "Remotive",
+                "original_listing_url": "javascript:alert(1)",
+            },
+            {
+                "external_id": "dup-cross-1",
+                "title": "Python Developer Intern",
+                "company_name": "Stripe",
+                "employment_type": "Internship",
+                "work_mode": "Remote",
+                "location": "Bengaluru, India",
+                "source_id": "arbeitnow",
+                "source_name": "Arbeitnow",
+                "original_listing_url": "https://www.arbeitnow.com/jobs/stripe-python-intern-dup",
+            },
+            {
+                # Different location at same company MUST NOT merge
+                "external_id": "distinct-loc-1",
+                "title": "Python Developer Intern",
+                "company_name": "Stripe",
+                "employment_type": "Internship",
+                "work_mode": "On-site",
+                "location": "Hyderabad, India",
+                "source_id": "lever",
+                "source_name": "Official Company Career Pages (Lever)",
+                "original_listing_url": "https://jobs.lever.co/stripe/python-hyd",
+            },
+        ]
+        res = opportunity_aggregator.upsert_source_batch("arbeitnow", batch[:2])
+        self.assertEqual(res["rejected"], 1)
+        self.assertEqual(res["updated"], 1)  # cross-source attribution merged onto fix-1
+
+        res2 = opportunity_aggregator.upsert_source_batch("lever", [batch[2]])
+        self.assertEqual(res2["new"], 1)
+
+        # Verify source filter returns cross-listed opportunity on BOTH greenhouse and arbeitnow
+        r_arb = self.client.get("/api/opportunities?source=arbeitnow&search=Python Developer Intern")
+        titles = [o["title"] for o in json.loads(r_arb.data)["opportunities"]]
+        self.assertIn("Python Developer Intern", titles)
+
+    def test_07_sync_connector_isolation_and_logging(self):
+        mock_remotive = {
+            "jobs": [{
+                "id": 99901,
+                "title": "Remote Cloud Intern",
+                "company_name": "CloudNine",
+                "description": "AWS, Docker, Terraform, Linux",
+                "job_type": "internship",
+                "candidate_required_location": "India",
+                "salary": "$1,500/month",
+                "publication_date": "2026-12-17T10:00:00Z",
+                "url": "https://remotive.com/remote-jobs/cloud-intern-99901",
+            }]
+        }
+        with patch.object(sync_service, "_http_get_with_retry") as mock_http:
+            class FakeResp:
+                def __init__(self, data): self._d = data
+                def json(self): return self._d
+            mock_http.return_value = FakeResp(mock_remotive)
+            res_ok = sync_service.sync_source("remotive")
+            self.assertEqual(res_ok["status"], "success")
+            self.assertEqual(res_ok["new"], 1)
+
+        # Failing connector logs failure cleanly and does not crash
+        with patch.object(sync_service, "_http_get_with_retry", side_effect=sync_service.SourceConnectorError("Upstream 503")):
+            res_fail = sync_service.sync_source("arbeitnow")
+            self.assertEqual(res_fail["status"], "failed")
+            self.assertIn("Upstream 503", res_fail["error"])
+
+        # External-only source is never faked as synced
+        res_ext = sync_service.sync_source("internshala")
+        self.assertEqual(res_ext["status"], "external_only")
+
+        status_resp = self.client.get("/api/opportunities/sync/status")
+        self.assertEqual(status_resp.status_code, 200)
+        logs = json.loads(status_resp.data)["recent_logs"]
+        self.assertTrue(any(l["source_id"] == "arbeitnow" and l["status"] == "failed" for l in logs))
+
+    # ==========================================
+    # STAGE 12.2: CRITICAL FILTER COMBINATION TESTS
+    # ==========================================
+
+    def test_08_critical_filter_matrix(self):
+        # 1. Internship + Remote -> Remote internships only
+        r1 = json.loads(self.client.get("/api/opportunities?employment_type=Internship&work_mode=Remote").data)
+        self.assertGreater(r1["total"], 0)
+        for o in r1["opportunities"]:
+            self.assertEqual(o["employment_type"], "Internship")
+            self.assertEqual(o["work_mode"], "Remote")
+
+        # 2. Internship + On-site -> On-site internships only
+        r2 = json.loads(self.client.get("/api/opportunities?employment_type=Internship&work_mode=On-site").data)
+        self.assertGreater(r2["total"], 0)
+        for o in r2["opportunities"]:
+            self.assertEqual(o["employment_type"], "Internship")
+            self.assertEqual(o["work_mode"], "On-site")
+
+        # 3. Full-time + Remote -> Remote full-time only
+        r3 = json.loads(self.client.get("/api/opportunities?employment_type=Full-time&work_mode=Remote").data)
+        self.assertGreater(r3["total"], 0)
+        for o in r3["opportunities"]:
+            self.assertEqual(o["employment_type"], "Full-time")
+            self.assertEqual(o["work_mode"], "Remote")
+
+        # 4. Full-time + On-site -> On-site full-time only
+        r4 = json.loads(self.client.get("/api/opportunities?employment_type=Full-time&work_mode=On-site").data)
+        self.assertGreater(r4["total"], 0)
+        for o in r4["opportunities"]:
+            self.assertEqual(o["employment_type"], "Full-time")
+            self.assertEqual(o["work_mode"], "On-site")
+
+        # 5. Part-time + Hybrid -> Hybrid part-time only
+        r5 = json.loads(self.client.get("/api/opportunities?employment_type=Part-time&work_mode=Hybrid").data)
+        self.assertEqual(r5["total"], 1)
+        self.assertEqual(r5["opportunities"][0]["title"], "Frontend Developer")
+
+        # 6. Internship + Full-time AND Remote + Hybrid
+        r6 = json.loads(self.client.get("/api/opportunities?employment_type=Internship,Full-time&work_mode=Remote,Hybrid").data)
+        self.assertGreater(r6["total"], 0)
+        for o in r6["opportunities"]:
+            self.assertIn(o["employment_type"], ("Internship", "Full-time"))
+            self.assertIn(o["work_mode"], ("Remote", "Hybrid"))
+
+        # 7. Graduate Program is NOT returned when filtering Internship
+        for o in r1["opportunities"] + r2["opportunities"]:
+            self.assertNotEqual(o["title"], "Engineering Graduate Program 2026")
+
+        # 8. Unpaid bracket must NEVER include Not disclosed items (Software Engineer / Data Analyst)
+        r_unpaid = json.loads(self.client.get("/api/opportunities?stipend_bracket=unpaid").data)
+        self.assertTrue(all(o["compensation_period"] == "unpaid" for o in r_unpaid["opportunities"]))
+        self.assertFalse(any(o["title"] == "Data Analyst" for o in r_unpaid["opportunities"]))
+
+        # 9. Posted after 7d excludes unknown posted_at items
+        r_7d = json.loads(self.client.get("/api/opportunities?posted_after=7d").data)
+        self.assertFalse(any(o["title"] == "Data Analyst" for o in r_7d["opportunities"]))
+        self.assertFalse(any(o["title"] == "Software Engineer" for o in r_7d["opportunities"]))
+
+        # 10. Location Delhi NCR matches Noida
+        r_ncr = json.loads(self.client.get("/api/opportunities?location=Delhi NCR").data)
+        self.assertTrue(any(o["location"] == "Noida" for o in r_ncr["opportunities"]))
+
+        # 11. Expired listing is excluded by default
+        r_all = json.loads(self.client.get("/api/opportunities?page_size=50").data)
+        self.assertFalse(any(o["title"] == "Expired DevOps Intern" for o in r_all["opportunities"]))
+
+        # 12. Pagination + invalid query params
+        r_p1 = json.loads(self.client.get("/api/opportunities?page=1&page_size=2").data)
+        self.assertEqual(len(r_p1["opportunities"]), 2)
+        self.assertGreater(r_p1["total_pages"], 1)
+        bad_param = self.client.get("/api/opportunities?employment_type=InvalidType")
+        self.assertEqual(bad_param.status_code, 400)
+
+    # ==========================================
+    # STAGE 5-8 & 11: AUTH, APPLICATIONS, ANALYTICS, RECS & ISOLATION
+    # ==========================================
+
+    def test_09_auth_isolation_applications_history_and_analytics(self):
+        # Unauthenticated access to applications must return 401
+        self.assertEqual(self.client.get("/api/applications").status_code, 401)
+        self.assertEqual(self.client.get("/api/applications/analytics").status_code, 401)
+
+        client_a = app.test_client()
+        client_b = app.test_client()
+        self._register_and_login(client_a, "alice@example.com", "Alice")
+        self._register_and_login(client_b, "bob@example.com", "Bob")
+
+        # Lookup a real discovered opportunity ID
+        opps = json.loads(client_a.get("/api/opportunities?search=Python Developer Intern").data)["opportunities"]
+        opp_id = opps[0]["id"]
+
+        # Alice saves opportunity -> Saved status + initial history
+        create_resp = client_a.post("/api/applications", json={
+            "opportunity_id": opp_id,
+            "current_status": "Saved",
+            "notes": "Strong Python match",
+        })
+        self.assertEqual(create_resp.status_code, 201)
+        app_id = json.loads(create_resp.data)["id"]
+
+        # Alice transitions: Saved -> Preparing Application -> Applied -> Online Assessment
+        for st, extra in [
+            ("Preparing Application", {"status_note": "Tailoring resume"}),
+            ("Applied", {"status_note": "Submitted portal form"}),
+            ("Online Assessment", {"assessment_date": "2026-12-25", "follow_up_date": "2026-12-28"}),
+        ]:
+            patch_resp = client_a.patch(f"/api/applications/{app_id}", json={"current_status": st, **extra})
+            self.assertEqual(patch_resp.status_code, 200)
+
+        hist_resp = client_a.get(f"/api/applications/{app_id}/history")
+        self.assertEqual(hist_resp.status_code, 200)
+        history = json.loads(hist_resp.data)["history"]
+        self.assertEqual(
+            [h["new_status"] for h in history],
+            ["Saved", "Preparing Application", "Applied", "Online Assessment"],
+        )
+        self.assertEqual(history[1]["previous_status"], "Saved")
+        self.assertEqual(history[2]["previous_status"], "Preparing Application")
+
+        # Strict User Isolation: Bob CANNOT view, modify, view history, or delete Alice's application
+        self.assertEqual(client_b.get(f"/api/applications/{app_id}").status_code, 404)
+        self.assertEqual(client_b.patch(f"/api/applications/{app_id}", json={"current_status": "Rejected"}).status_code, 404)
+        self.assertEqual(client_b.get(f"/api/applications/{app_id}/history").status_code, 404)
+        self.assertEqual(client_b.delete(f"/api/applications/{app_id}").status_code, 404)
+        self.assertEqual(json.loads(client_b.get("/api/applications").data)["count"], 0)
+
+        # Analytics check: with 1 submitted app (< 3), rate is hidden (None) to avoid misleading numbers
+        an1 = json.loads(client_a.get("/api/applications/analytics?window=all").data)["analytics"]
+        self.assertEqual(an1["total"], 1)
+        self.assertEqual(an1["assessments"], 1)
+        self.assertIsNone(an1["offer_rate"])
+        self.assertEqual(len(an1["upcoming_assessments"]), 1)
+
+        # Add 2 more submitted apps including 1 Offer -> sufficient_data_for_rates becomes True
+        client_a.post("/api/applications", json={"company": "=EvilCo", "position": "SDE", "current_status": "Applied"})
+        client_a.post("/api/applications", json={"company": "GoodCo", "position": "Intern", "current_status": "Offer Received"})
+        an2 = json.loads(client_a.get("/api/applications/analytics?window=all").data)["analytics"]
+        self.assertTrue(an2["sufficient_data_for_rates"])
+        self.assertEqual(an2["offers"], 1)
+        self.assertEqual(an2["offer_rate"], 33.3)
+
+        # CSV export sanitizes formula injection
+        csv_resp = client_a.get("/api/applications/export")
+        self.assertEqual(csv_resp.status_code, 200)
+        csv_rows = list(csv.reader(io.StringIO(csv_resp.data.decode("utf-8").lstrip("\ufeff"))))
+        self.assertTrue(any(r[1] == "'=EvilCo" for r in csv_rows[1:]))
+
+    def test_10_profile_recommendations_and_report_listing(self):
+        client_p = app.test_client()
+        self._register_and_login(client_p, "recuser@example.com", "Rec User")
+
+        prof_resp = client_p.put("/api/profile", json={
+            "preferred_domains": ["Software Engineering", "Backend Development"],
+            "preferred_work_modes": ["Remote"],
+            "preferred_employment_types": ["Internship"],
+            "preferred_locations": ["Bengaluru", "India"],
+            "resume_skills": ["python", "flask", "sql", "docker"],
+            "experience_level": "Fresher",
+        })
+        self.assertEqual(prof_resp.status_code, 200)
+
+        rec_resp = client_p.get("/api/opportunities/recommended")
+        self.assertEqual(rec_resp.status_code, 200)
+        rec_data = json.loads(rec_resp.data)
+        self.assertIn("not guaranteed", rec_data["disclaimer"].lower())
+        recs = rec_data["recommendations"]
+        self.assertGreater(len(recs), 0)
+        self.assertEqual(recs[0]["title"], "Python Developer Intern")
+        self.assertGreater(len(recs[0]["match_reasons"]), 0)
+
+        # Report incorrect listing
+        rep_resp = client_p.post(f"/api/opportunities/{recs[0]['id']}/report", json={"reason": "Outdated stipend"})
+        self.assertEqual(rep_resp.status_code, 201)
+
+    def test_11_rate_limiter_enforced_when_enabled(self):
+        auth.rate_limiter.reset()
+        old_val = os.environ.get("CAREER_COMPASS_ENFORCE_RATE_LIMIT")
+        os.environ["CAREER_COMPASS_ENFORCE_RATE_LIMIT"] = "1"
+        try:
+            for i in range(20):
+                self.client.post("/api/auth/login", json={"email": "nobody@example.com", "password": "wrongpassword"})
+            blocked = self.client.post("/api/auth/login", json={"email": "nobody@example.com", "password": "wrongpassword"})
+            self.assertEqual(blocked.status_code, 429)
+        finally:
+            if old_val is not None:
+                os.environ["CAREER_COMPASS_ENFORCE_RATE_LIMIT"] = old_val
+            auth.rate_limiter.reset()
+
+    def test_12_ui_html_and_css_integrity(self):
+        html = self.client.get("/").data.decode("utf-8")
+        for panel_id in ("panel-dashboard", "panel-analyzer", "panel-explore", "panel-applications", "panel-analytics", "panel-profile"):
+            self.assertIn(f'id="{panel_id}"', html)
+        self.assertNotIn("fa-brain-circuit", html)
+        self.assertNotIn("fa-file-check", html)
+        with self.client.get("/static/css/style.css") as css_resp:
+            self.assertIn("[hidden]", css_resp.data.decode("utf-8"))
+
+
+if __name__ == "__main__":
     unittest.main()

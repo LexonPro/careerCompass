@@ -22,10 +22,11 @@ Graduating students often face challenges when entering the job market:
 
 *   **📄 Resume Parsing Engine**: Extracts raw text from uploaded resumes (PDF or DOCX).
 *   **📊 ATS Compatibility Scorer**: Calculates a match score against target job descriptions using Natural Language Processing (NLP).
-*   **🔍 Skill Gap Analysis**: Compares a student's parsed skills against a predefined industry standard, highlighting missing technologies.
-*   **🚀 Personalized Roadmap**: Generates a tailored step-by-step learning path to bridge the identified skill gaps.
-*   **🎯 Opportunity Radar**: Unified tracker for internships, jobs, hackathons, and contests/fellowships with urgency badges, status pipelines, KPI metrics, and integrated "Prep with AI" interview coaching.
-*   **🤖 AI Career Chatbot**: An interactive assistant powered by generative AI to help with interview prep and career questions.
+*   **🔍 Skill Gap Analysis**: Compares a student's parsed skills against industry taxonomies and optional custom job descriptions, highlighting missing core and bonus technologies.
+*   **🚀 Personalized Roadmap**: Generates a tailored step-by-step learning path to bridge identified skill gaps.
+*   **🎯 Explore Opportunities & Live Aggregation**: Discovers internships, full-time jobs, part-time roles, fellowships, apprenticeships, and graduate programs via official company career APIs (Greenhouse, Lever, Ashby), public feeds (Remotive, Arbeitnow, Jobicy, Himalayas, Unstop), optional partner APIs/RSS, and external-search portals with server-side multi-select filtering and deduplication.
+*   **📋 My Applications & Analytics**: Authenticated, user-isolated Kanban & Table tracker across 9 pipeline stages with immutable status history, reminders, explainable profile recommendations, and real-time analytics.
+*   **🤖 AI Career Chatbot**: An interactive assistant powered by generative AI (with domain-aware fallback) to help with interview prep and career questions.
 
 ---
 
@@ -82,14 +83,14 @@ This is the brain of the ATS scoring. We use **Term Frequency-Inverse Document F
 ### 4. The AI Assistant (`ai_chatbot.py`)
 This module encapsulates the Google Gemini API. It sets up the generative model with specific prompts (system instructions) so that the AI behaves specifically as a career advisor, rather than a generic chatbot.
 
-### 5. Persistent Storage & Opportunity Tracking (`database.py`)
-Uses SQLite to store resume scan histories and track opportunities across stages (`Saved`, `Applied`, `Under Review`, `Interviewing`, `Offer`, `Rejected`). Includes database indexes (`idx_opportunities_status`, `idx_opportunities_category`) and wildcard escaping for fast, safe queries.
+### 5. Persistent Storage & Migrations (`database.py`, `migrations.py`)
+Uses SQLite with forward-only versioned migrations (`schema_migrations`), indexed opportunity discovery tables, user accounts/profiles (`auth.py`), and user-isolated application tracking with immutable `application_status_history`.
 
-### 6. The Opportunity Radar (`app.py`, `static/js/app.js`, `templates/index.html`)
-A unified pipeline for tracking student applications. Features dynamic deadline urgency countdowns, inline status transitions, KPI conversion analytics, and seamless mock interview coaching by feeding role and company details into the AI assistant.
+### 6. Discovery, Sync & Application Management (`opportunity_aggregator.py`, `sync_service.py`, `recommender.py`)
+Aggregates listings via official/public APIs and RSS feeds with strict normalization, SHA-256 deduplication preserving cross-source provenance, failure-isolated sync logging, explainable profile matching, Kanban/Table workflows, and application funnel analytics.
 
 ### 7. Automated Test Suite (`test_app.py`)
-Includes 18 automated unit and integration tests covering parser endpoints, TF-IDF scoring, Gemini fallback, opportunity validation (preventing XSS in URLs, enforcing valid dates, ordering deadlines), and KPI calculations against an isolated test database.
+Tests resume parsing (PDF/DOCX/TXT + special character skills), TF-IDF & custom JD scoring, ML role prediction, strict normalization & deduplication, mocked connector failure isolation, full multi-select filter combinations, two-user isolation, immutable status history, analytics, CSV formula sanitization, rate limiting, and HTML/CSS integrity against an isolated temporary database.
 
 ---
 

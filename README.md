@@ -26,14 +26,17 @@ Graduating engineering students face four major roadblocks in the modern job mar
 Career Compass provides an intelligent end-to-end pipeline to solve these challenges:
 
 - 📄 **Resume Ingestion & Parsing**: Upload PDF or DOCX files. Parses raw text using `PyMuPDF` (`fitz`) and `python-docx`.
-- 📊 **ATS Compatibility Score Engine**: Calculates keyword density, section readability, and cosine match scores against target job descriptions using `scikit-learn` TF-IDF.
-- 🔍 **Skill Gap Detector**: Instantly flags missing frameworks, languages, and tools required for specific industry roles.
+- 📊 **ATS Compatibility Score Engine**: Calculates keyword density, section readability, and cosine match scores against target roles and optional custom job descriptions using `scikit-learn` TF-IDF.
+- 🔍 **Skill Gap Detector**: Instantly flags missing core & bonus frameworks, languages, and tools required for specific industry roles and custom JDs.
 - 🎯 **Career Goal Benchmark**: Target role selection across SDE, Data Engineer, Full Stack Developer, Data Scientist, AI/ML Engineer, and DevOps.
 - 🚀 **Personalized Roadmap Generator**: Curated step-by-step learning milestones, recommended projects, and free learning resources.
 - ✍️ **Resume Enhancer**: Action-verb driven bullet-point rewrite suggestions to maximize callback rates.
 - 🔑 **Job Keyword Booster**: Resume-ready keyword suggestions to bypass corporate ATS filters.
-- 🎯 **Opportunity Radar**: Centralized tracker for Jobs, Internships, Hackathons, and Contests/Fellowships with deadline urgency badges, inline status transitions, KPI metrics (Active, In-Progress, Offers, Success Rate), and instant "Prep with AI" interview prompt integration.
+- 🎯 **Explore Opportunities (Live Discovery & Filtering)**: Aggregates internships, full-time, part-time, graduate programs, fellowships, and apprenticeships from official company career APIs (Greenhouse, Lever, Ashby), public feeds (Remotive, Arbeitnow, Jobicy, Himalayas, Unstop), optional partner APIs (Adzuna, JSearch, RSS/Atom), and provides deep-search links for external-search-only portals (Internshala, Wellfound, LinkedIn, Indeed, Naukri, Foundit, The Muse, YC Work at a Startup, AICTE, NCS, Government & University career pages).
+- 📋 **My Applications (Kanban & Table)**: Authenticated, user-isolated tracker across 9 application stages (`Saved` → `Offer Received` / `Rejected` / `Withdrawn`) with immutable status transition history, assessment/interview/follow-up reminders, notes, recruiter details, and sanitized CSV export.
+- 📊 **Application Analytics & Personalized Matching**: Real-time funnel, source/type breakdowns, upcoming interviews/assessments, and explainable opportunity recommendations derived from your Resume Analyzer skills and Profile preferences.
 - 🤖 **AI Career Chatbot**: Interactive Q&A assistant for interview preparation and career readiness.
+- 📈 **Score Progress & Scan History**: Tracks historical ATS and Readiness scores with an interactive trend chart and saved report reload/delete support.
 - 📈 **Overall Readiness Scorecard**: Combined percentage rating reflecting overall candidate preparation.
 
 ---
@@ -76,38 +79,39 @@ Career Compass provides an intelligent end-to-end pipeline to solve these challe
 
 ```text
 careerCompass/
-├── app.py                      # Flask Server Entry Point & REST API Routes
-├── database.py                 # SQLite Schema, Indexes, & Data Access Layer
-├── parser_engine.py            # Resume Ingestion (PDF/DOCX Extractor)
-├── ats_engine.py               # TF-IDF & Cosine Similarity Scorer
-├── ai_chatbot.py               # Career Guidance AI Assistant
-├── test_app.py                 # Automated Unit & Integration Tests (19 tests)
+├── app.py                      # Flask Server Entry Point, Auth, Discovery, Applications & ATS Routes
+├── auth.py                     # Session Auth, Password Hashing, URL Validation & Rate Limiting
+├── database.py                 # SQLite Data Access Layer, Multi-Select Filters & Analytics Queries
+├── migrations.py               # Versioned Forward-Only SQLite Schema Migrations
+├── opportunity_aggregator.py   # Normalization, Validation, Deduplication & Freshness Engine
+├── sync_service.py             # Official/Public/RSS Source Connectors, Retries & Sync Scheduler
+├── recommender.py              # Explainable Personalized Opportunity Matching Engine
+├── parser_engine.py            # Resume Ingestion (PDF/DOCX/TXT Extractor & Skill Aliases)
+├── ats_engine.py               # TF-IDF, Custom JD Alignment & ML Role Classifier
+├── train_kaggle_model.py       # ML Classifier Training Script
+├── ai_chatbot.py               # Career Guidance AI Assistant (Gemini + Fallback)
+├── test_app.py                 # Automated Unit & Integration Test Suite
+├── .env.example                # Optional Environment Variables Reference
 ├── requirements.txt            # Python Dependencies
-├── career_compass.pptx         # Project Presentation Deck
-├── README.md                   # Project Documentation
-├── static/                     # Web Assets
-│   ├── css/
-│   │   └── style.css           # Design Tokens, Accessibility Styles & Theme
-│   └── js/
-│       └── app.js              # Tab Navigation, Opportunity Tracker & ATS UI
-└── templates/
-    └── index.html              # Accessible Dual-Tab Interface & Modals
+├── static/                     # Web Assets (CSS Design System & Frontend ES6 Application)
+└── templates/index.html        # Accessible 6-Tab Workspace Interface & Modals
 ```
 
 ---
 
-## 📡 Opportunity Radar REST API
+## 📡 Discovery, Applications & Auth REST API
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/api/opportunities` | `GET` | List opportunities with filtering (`category`, `status`, `search`, `sort`) |
-| `/api/opportunities/export` | `GET` | Export opportunities as an Excel-compatible CSV file (respects active filters) |
-| `/api/opportunities` | `POST` | Create a new opportunity (validates categories, dates, and safe URLs) |
-| `/api/opportunities/<id>` | `GET` | Retrieve details for a single opportunity |
-| `/api/opportunities/<id>` | `PUT` | Update opportunity fields |
-| `/api/opportunities/<id>/status` | `PUT` | Quick inline status transition (`Saved`, `Applied`, etc.) |
-| `/api/opportunities/<id>` | `DELETE` | Remove an opportunity |
-| `/api/opportunities/stats` | `GET` | Calculate active count, in-progress count, offers, and success rate |
+| `/api/auth/register`, `/api/auth/login`, `/api/auth/logout`, `/api/auth/me` | `POST`/`GET` | Session authentication & user state |
+| `/api/profile` | `GET`/`PUT` | User career preferences & auto-synced resume skills |
+| `/api/opportunities` & `/api/opportunities/search` | `GET` | Server-side multi-select filtering (`employment_type`, `work_mode`, `domain`, `location`, `stipend_bracket`, `experience`, `posted_after`, `deadline_before`, `source`, `search`, `sort`, `page`, `page_size`) |
+| `/api/opportunities/latest`, `/api/opportunities/recommended`, `/api/opportunities/sources` | `GET` | Latest listings, explainable recommendations & source integration registry |
+| `/api/opportunities/<id>` & `/api/opportunities/<id>/report` | `GET`/`POST` | Listing detail view & incorrect-listing reports |
+| `/api/opportunities/sync`, `/api/opportunities/sync/<source_id>`, `/api/opportunities/sync/status` | `POST`/`GET` | Manual/scheduled source synchronization & per-source sync logs |
+| `/api/applications`, `/api/applications/<id>` | `GET`/`POST`/`PATCH`/`DELETE` | User-isolated application management |
+| `/api/applications/<id>/history` | `GET` | Immutable status transition history |
+| `/api/applications/analytics`, `/api/applications/export` | `GET` | Pipeline analytics (`7d`/`30d`/`90d`/`all`) & sanitized CSV export |
 
 ---
 
@@ -165,7 +169,7 @@ Open your browser and navigate to `http://127.0.0.1:5000` to view the dashboard!
 - [ ] **Live Job Matching**: Integration with LinkedIn & Indeed APIs for real-time recommendations.
 - [ ] **Social Profile Parser**: Automated extraction of GitHub repos and LinkedIn certifications.
 - [ ] **AI Cover Letter Generator**: Custom cover letter creation tailored to specific job postings.
-- [ ] **Score Progress Tracker**: Version history chart showing resume improvement over time.
+- [x] **Score Progress Tracker**: Version history chart showing resume improvement over time.
 
 ---
 
