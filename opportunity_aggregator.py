@@ -2,7 +2,9 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import html
 import json
+import math
 import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import auth
 import database
@@ -21,6 +23,14 @@ VALID_EMPLOYMENT_TYPES = {
 }
 
 VALID_WORK_MODES = {"Remote", "Hybrid", "On-site", "Not specified"}
+
+VALID_LIFECYCLE_STATUSES = {
+    "active",
+    "expired",
+    "closed",
+    "unverified",
+    "failed_verification",
+}
 
 VALID_DOMAINS = (
     "Software Engineering",
@@ -43,6 +53,48 @@ VALID_DOMAINS = (
 
 USD_TO_INR_APPROX = 84
 
+TRACKING_QUERY_PARAMS = {
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
+    "ref", "referrer", "source", "src", "fbclid", "gclid", "mc_cid", "mc_eid",
+    "trk", "trackingid", "gh_src", "lever-source",
+}
+
+_NOISE_BRACKET_RE = re.compile(
+    r"\s*[\(\[\{]\s*(?:"
+    r"remote|hybrid|on[\s-]?site|onsite|wfh|work\s+from\s+home|"
+    r"full[\s-]?time|part[\s-]?time|contract|urgent|immediate(?:\s+joiner|\s+start)?|"
+    r"hiring\s+(?:now|immediately)|pan[\s-]?india|anywhere|worldwide"
+    r")\s*[\)\]\}]",
+    re.IGNORECASE,
+)
+_NOISE_SUFFIX_RE = re.compile(
+    r"\s*[\-|—/]\s*(?:remote|wfh|work\s+from\s+home|immediate\s+joiner|hiring\s+now)\s*$",
+    re.IGNORECASE,
+)
+_COMPANY_SUFFIX_RE = re.compile(
+    r"\b(?:private\s+limited|pvt\s+ltd|pvt|limited|ltd|incorporated|inc|corporation|corp|llc|llp|gmbh|plc|co)\s*$",
+    re.IGNORECASE,
+)
+_TITLE_CONFLICT_LEVELS = (
+    {"i", "1", "jr", "junior", "associate", "entry", "intern", "trainee", "apprentice"},
+    {"ii", "2", "mid"},
+    {"iii", "3", "iv", "4", "sr", "senior", "lead", "staff", "principal", "manager", "director", "head"},
+)
+_TITLE_CONFLICT_TRACKS = (
+    {"frontend", "front"},
+    {"backend", "back"},
+    {"fullstack", "full"},
+    {"ios"},
+    {"android"},
+    {"devops", "sre"},
+    {"data", "analytics"},
+    {"ml", "machine", "ai"},
+    {"qa", "testing", "sdet"},
+    {"security", "infosec"},
+    {"design", "ux", "ui"},
+)
+_GENERIC_STOPWORDS = {"and", "or", "for", "the", "with", "in", "at", "of", "to", "a", "an", "on"}
+
 
 def strip_html(raw_html: str) -> str:
     if not raw_html:
@@ -53,6 +105,139 @@ def strip_html(raw_html: str) -> str:
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def _clean_single_line(val) -> str:
+    """Normalizes scalar title/company/location strings cleanly without HTML leakage."""
+    if val is None or isinstance(val, (dict, list)):
+        return ""
+    text = strip_html(str(val))
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _safe_int_or_none(val) -> int | None:
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
+    return int(round(num))
+
+
+def canonicalize_url(url: str) -> str:
+    """
+    Produces a scheme-agnostic canonical URL string for duplicate detection by
+    stripping 'www.', trailing slashes, fragments, and common tracking parameters
+    while retaining identifying requisition params (e.g. gh_jid, jid, jobId).
+    """
+    if not auth.is_safe_http_url(url):
+        return ""
+    try:
+        parts = urlsplit(url.strip())
+        host = (parts.netloc or "").lower()
+        if host.startswith("www."):
+            host = host[4:]
+        path = re.sub(r"/{2,}", "/", parts.path or "/").rstrip("/")
+        filtered_params = [
+            (k, v)
+            for k, v in parse_qsl(parts.query, keep_blank_values=False)
+            if k.lower() not in TRACKING_QUERY_PARAMS and not k.lower().startswith("utm_")
+        ]
+        filtered_params.sort()
+        query = urlencode(filtered_params)
+        base = f"{host}{path}" if path else host
+        return f"{base}?{query}" if query else base
+    except Exception:
+        return ""
+
+
+def normalize_title_for_dedup(title: str) -> str:
+    """
+    Normalizes punctuation and purely decorative work-mode/urgency tags while
+    preserving level numerals, seniority tokens, and functional specializations.
+    """
+    text = _clean_single_line(title).lower()
+    if not text:
+        return ""
+    text = _NOISE_BRACKET_RE.sub(" ", text)
+    text = _NOISE_SUFFIX_RE.sub("", text)
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def normalize_company_for_dedup(company_name: str) -> str:
+    """Normalizes company names and strips trailing legal entity suffixes when safe."""
+    text = _clean_single_line(company_name).lower()
+    if not text:
+        return ""
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    while True:
+        stripped = _COMPANY_SUFFIX_RE.sub("", text).strip()
+        if not stripped or stripped == text:
+            break
+        text = stripped
+    return text
+
+
+def normalize_location_for_dedup(location: str) -> str:
+    """Canonicalizes known city spellings and collapses redundant hierarchy noise."""
+    text = _clean_single_line(location).lower()
+    if not text or text in ("not specified", "n/a", "na", "unknown"):
+        return "not specified"
+    text = text.replace("bangalore", "bengaluru").replace("gurgaon", "gurugram")
+    text = text.replace("bombay", "mumbai").replace("calcutta", "kolkata").replace("madras", "chennai")
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+
+    city_hits = []
+    for city in database.INDIA_CITY_ALIASES:
+        if city in ("india", "bangalore", "gurgaon"):
+            continue
+        if re.search(r"\b" + re.escape(city) + r"\b", text):
+            canon_city = "delhi" if city in ("new delhi", "ncr") else city
+            if canon_city not in city_hits:
+                city_hits.append(canon_city)
+    if city_hits:
+        return " ".join(sorted(city_hits))
+    return text
+
+
+def are_titles_compatible_for_url_dedup(title_a: str, title_b: str) -> bool:
+    """
+    Guards URL-based deduplication so genuinely different vacancies sharing a generic
+    careers portal URL (e.g. '/careers') are never merged incorrectly.
+    """
+    na = normalize_title_for_dedup(title_a)
+    nb = normalize_title_for_dedup(title_b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+
+    wa = {w for w in na.split() if w not in _GENERIC_STOPWORDS}
+    wb = {w for w in nb.split() if w not in _GENERIC_STOPWORDS}
+    if not wa or not wb:
+        return False
+
+    # Reject if titles explicitly sit in distinct seniority/level groups
+    for group_idx, group_a in enumerate(_TITLE_CONFLICT_LEVELS):
+        if wa & group_a:
+            other_levels = set().union(*(_TITLE_CONFLICT_LEVELS[:group_idx] + _TITLE_CONFLICT_LEVELS[group_idx + 1:]))
+            if wb & other_levels and not (wb & group_a):
+                return False
+
+    # Reject if titles point to disjoint engineering/functional tracks
+    a_tracks = {idx for idx, tr in enumerate(_TITLE_CONFLICT_TRACKS) if wa & tr}
+    b_tracks = {idx for idx, tr in enumerate(_TITLE_CONFLICT_TRACKS) if wb & tr}
+    if a_tracks and b_tracks and a_tracks != b_tracks:
+        return False
+
+    jaccard = len(wa & wb) / len(wa | wb)
+    return jaccard >= 0.65
 
 
 def extract_responsibilities(text: str) -> str:
@@ -324,10 +509,14 @@ def normalize_compensation(
         else:
             detected_currency = "INR"
 
-    # Explicit numeric fields passed directly from connector
-    if stipend_min is not None or stipend_max is not None:
-        s_min = int(stipend_min) if stipend_min is not None else int(stipend_max)
-        s_max = int(stipend_max) if stipend_max is not None else int(stipend_min)
+    # Explicit numeric fields passed directly from connector (safely coerced)
+    s_min_val = _safe_int_or_none(stipend_min)
+    s_max_val = _safe_int_or_none(stipend_max)
+    if s_min_val is not None or s_max_val is not None:
+        s_min = s_min_val if s_min_val is not None else s_max_val
+        s_max = s_max_val if s_max_val is not None else s_min_val
+        sal_min_val = _safe_int_or_none(salary_min)
+        sal_max_val = _safe_int_or_none(salary_max)
         if s_min == 0 and s_max == 0:
             return {
                 "stipend_min": 0,
@@ -342,16 +531,18 @@ def normalize_compensation(
         return {
             "stipend_min": s_min,
             "stipend_max": s_max,
-            "salary_min": salary_min,
-            "salary_max": salary_max,
+            "salary_min": sal_min_val,
+            "salary_max": sal_max_val,
             "currency": detected_currency,
             "compensation_period": period or "monthly",
             "compensation_text": text or f"{detected_currency} {range_txt} / month",
         }
 
-    if salary_min is not None or salary_max is not None:
-        a_min = int(salary_min) if salary_min is not None else int(salary_max)
-        a_max = int(salary_max) if salary_max is not None else int(salary_min)
+    sal_min_val = _safe_int_or_none(salary_min)
+    sal_max_val = _safe_int_or_none(salary_max)
+    if sal_min_val is not None or sal_max_val is not None:
+        a_min = sal_min_val if sal_min_val is not None else sal_max_val
+        a_max = sal_max_val if sal_max_val is not None else sal_min_val
         factor = USD_TO_INR_APPROX if detected_currency == "USD" else 1
         period_low = (period or "yearly").lower()
         range_txt = f"{a_min:,}" if a_min == a_max else f"{a_min:,} - {a_max:,}"
@@ -543,27 +734,50 @@ def normalize_iso_datetime(val) -> str | None:
         return None
 
 
+def normalize_deadline_date(val) -> str | None:
+    """Parses explicit deadline dates cleanly to YYYY-MM-DD without inventing missing deadlines."""
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        iso_dl = normalize_iso_datetime(val)
+        return iso_dl[:10] if iso_dl else None
+    raw = str(val).strip()
+    if not raw:
+        return None
+    iso_dl = normalize_iso_datetime(raw)
+    if iso_dl:
+        return iso_dl[:10]
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            return datetime.strptime(raw[:24], fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return None
+
+
 def compute_dedup_key(title: str, company_name: str, location: str, employment_type: str) -> str:
-    norm_title = re.sub(r"[^a-z0-9\s]", " ", (title or "").lower())
-    norm_title = re.sub(r"\s+", " ", norm_title).strip()
-    norm_company = re.sub(r"[^a-z0-9\s]", " ", (company_name or "").lower())
-    norm_company = re.sub(r"\s+", " ", norm_company).strip()
-    norm_loc = re.sub(r"[^a-z0-9\s]", " ", (location or "").lower())
-    norm_loc = re.sub(r"\s+", " ", norm_loc).strip()
-    raw = f"{norm_title}|{norm_company}|{norm_loc}|{employment_type}"
+    norm_title = normalize_title_for_dedup(title)
+    norm_company = normalize_company_for_dedup(company_name)
+    norm_loc = normalize_location_for_dedup(location)
+    emp = (employment_type or "Unknown").strip()
+    raw = f"{norm_title}|{norm_company}|{norm_loc}|{emp}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 def normalize_and_validate_opportunity(raw: dict) -> tuple[dict | None, str | None]:
     """Normalizes and validates a raw source record into the unified Opportunity schema."""
-    title = (raw.get("title") or "").strip()
-    company = (raw.get("company_name") or "").strip()
-    external_id = str(raw.get("external_id") or "").strip()
-    source_id = (raw.get("source_id") or "").strip()
-    source_name = (raw.get("source_name") or "").strip()
-    original_url = (raw.get("original_listing_url") or "").strip()
-    app_url = (raw.get("application_url") or original_url).strip()
-    career_url = (raw.get("company_career_url") or "").strip()
+    if not isinstance(raw, dict):
+        return None, "Malformed record: expected JSON object"
+
+    title = _clean_single_line(raw.get("title"))
+    company = _clean_single_line(raw.get("company_name"))
+    raw_ext = raw.get("external_id")
+    external_id = "" if isinstance(raw_ext, (dict, list)) else str(raw_ext or "").strip()
+    source_id = _clean_single_line(raw.get("source_id"))
+    source_name = _clean_single_line(raw.get("source_name"))
+    original_url = _clean_single_line(raw.get("original_listing_url"))
+    app_url = _clean_single_line(raw.get("application_url")) or original_url
+    career_url = _clean_single_line(raw.get("company_career_url"))
 
     if not title or not company or not external_id or not source_id:
         return None, "Missing required title, company, external_id, or source_id"
@@ -572,52 +786,62 @@ def normalize_and_validate_opportunity(raw: dict) -> tuple[dict | None, str | No
     if career_url and not auth.is_safe_http_url(career_url):
         career_url = ""
 
-    description = strip_html(raw.get("description") or "")
-    responsibilities = strip_html(raw.get("responsibilities") or "") or extract_responsibilities(description)
+    description = strip_html(raw.get("description") if isinstance(raw.get("description"), str) else "")
+    responsibilities_raw = raw.get("responsibilities") if isinstance(raw.get("responsibilities"), str) else ""
+    responsibilities = strip_html(responsibilities_raw) or extract_responsibilities(description)
 
-    emp_type, orig_emp = normalize_employment_type(raw.get("employment_type") or "", title)
-    loc, loc_country = normalize_location(raw.get("location") or "")
-    work_mode, orig_mode, geo_elig = normalize_work_mode(raw.get("work_mode") or "", loc, description)
-    if raw.get("geo_eligibility"):
-        geo_elig = str(raw.get("geo_eligibility")).strip()
+    raw_emp = _clean_single_line(raw.get("employment_type"))
+    if not raw_emp and description:
+        m_emp = re.search(
+            r"(?:^|\n)\s*(?:employment\s+type|job\s+type|commitment)\s*[:\-]\s*([^\n.;]{2,45})",
+            description[:1500],
+            re.IGNORECASE,
+        )
+        if m_emp:
+            raw_emp = m_emp.group(1).strip()
 
-    tags = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+    emp_type, orig_emp = normalize_employment_type(raw_emp, title)
+    loc, loc_country = normalize_location(_clean_single_line(raw.get("location")))
+    work_mode, orig_mode, geo_elig = normalize_work_mode(_clean_single_line(raw.get("work_mode")), loc, description)
+    if raw.get("geo_eligibility") and isinstance(raw.get("geo_eligibility"), str):
+        geo_elig = _clean_single_line(raw.get("geo_eligibility"))
+
+    tags = [str(t).strip() for t in (raw.get("tags") or []) if isinstance(t, (str, int, float))] if isinstance(raw.get("tags"), list) else []
     domain = raw.get("domain") if raw.get("domain") in VALID_DOMAINS else classify_domain(title, tags, description)
 
     explicit_skills = raw.get("required_skills") if isinstance(raw.get("required_skills"), list) else []
     extracted_skills = parser_engine.extract_skills(f"{title} {' '.join(tags)} {description[:3000]}")
-    skills = sorted(set([str(s).lower().strip() for s in explicit_skills if str(s).strip()] + extracted_skills))
+    skills = sorted(set([str(s).lower().strip() for s in explicit_skills if isinstance(s, str) and s.strip()] + extracted_skills))
+    graduation_years = extract_graduation_years(title, description)
 
     comp = normalize_compensation(
-        raw_text=raw.get("compensation_text") or "",
+        raw_text=_clean_single_line(raw.get("compensation_text")),
         stipend_min=raw.get("stipend_min"),
         stipend_max=raw.get("stipend_max"),
         salary_min=raw.get("salary_min"),
         salary_max=raw.get("salary_max"),
-        currency=raw.get("currency") or "",
-        period=raw.get("compensation_period") or "",
+        currency=_clean_single_line(raw.get("currency")),
+        period=_clean_single_line(raw.get("compensation_period")),
     )
 
-    exp_label, exp_min, exp_max = normalize_experience(raw.get("experience_required") or "", title, description)
+    exp_label, exp_min, exp_max = normalize_experience(_clean_single_line(raw.get("experience_required")), title, description)
 
     posted_at = normalize_iso_datetime(raw.get("posted_at"))
-    deadline_val = raw.get("deadline")
-    deadline = None
-    if isinstance(deadline_val, (int, float)):
-        iso_dl = normalize_iso_datetime(deadline_val)
-        if iso_dl:
-            deadline = iso_dl[:10]
-    else:
-        deadline_raw = str(deadline_val or "").strip()
-        if deadline_raw and re.match(r"^\d{4}-\d{2}-\d{2}", deadline_raw):
-            deadline = deadline_raw[:10]
+    deadline = normalize_deadline_date(raw.get("deadline"))
 
-    norm_title = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", title.lower())).strip()
+    raw_status = _clean_single_line(raw.get("status")).lower()
+    is_closed = bool(raw.get("is_closed")) or raw_status in ("closed", "filled", "inactive", "archived", "withdrawn")
+
+    norm_title = normalize_title_for_dedup(title) or re.sub(r"\s+", " ", title.lower()).strip()
     dedup_key = compute_dedup_key(title, company, loc, emp_type)
+    canon_list_url = canonicalize_url(original_url)
+    canon_app_url = canonicalize_url(app_url)
 
     return {
         "external_id": external_id[:200],
         "dedup_key": dedup_key,
+        "canonical_listing_url": canon_list_url[:1000],
+        "canonical_application_url": canon_app_url[:1000],
         "title": title[:200],
         "normalized_title": norm_title[:200],
         "company_name": company[:120],
@@ -633,6 +857,7 @@ def normalize_and_validate_opportunity(raw: dict) -> tuple[dict | None, str | No
         "geo_eligibility": geo_elig[:120],
         "domain": domain,
         "required_skills": skills,
+        "graduation_years": graduation_years,
         "stipend_min": comp["stipend_min"],
         "stipend_max": comp["stipend_max"],
         "salary_min": comp["salary_min"],
@@ -651,18 +876,94 @@ def normalize_and_validate_opportunity(raw: dict) -> tuple[dict | None, str | No
         "company_career_url": career_url[:1000],
         "posted_at": posted_at,
         "deadline": deadline,
+        "is_closed": is_closed,
     }, None
 
 
-def upsert_source_batch(source_id: str, raw_records: list, mark_missing_inactive: bool = False) -> dict:
+def _merge_provenance_entry(also_list: list, item: dict, verified_at: str) -> list:
+    updated = []
+    matched = False
+    item_can_list = item.get("canonical_listing_url") or canonicalize_url(item.get("original_listing_url") or "")
+    for entry in (also_list or []):
+        if not isinstance(entry, dict):
+            continue
+        entry_copy = dict(entry)
+        entry_can_url = canonicalize_url(entry_copy.get("original_listing_url") or "")
+        if entry_copy.get("source_id") == item["source_id"] and (
+            entry_can_url == item_can_list or entry_copy.get("external_id") == item["external_id"]
+        ):
+            entry_copy["source_name"] = item["source_name"]
+            entry_copy["external_id"] = item["external_id"]
+            entry_copy["original_listing_url"] = item["original_listing_url"]
+            entry_copy["application_url"] = item["application_url"]
+            entry_copy["last_verified_at"] = verified_at
+            matched = True
+        updated.append(entry_copy)
+    if not matched:
+        updated.append({
+            "source_id": item["source_id"],
+            "source_name": item["source_name"],
+            "external_id": item["external_id"],
+            "original_listing_url": item["original_listing_url"],
+            "application_url": item["application_url"],
+            "last_verified_at": verified_at,
+        })
+    return updated
+
+
+def _enrich_missing_fields(existing: dict, item: dict) -> dict:
+    """Fills strictly missing/unknown fields from a duplicate without erasing primary verified values."""
+    exp_min = existing["experience_min_years"]
+    exp_max = existing["experience_max_years"]
+    exp_req = existing["experience_required"]
+    if (not exp_req or exp_req == "Not specified") and item["experience_required"] != "Not specified":
+        exp_req = item["experience_required"]
+        exp_min = item["experience_min_years"]
+        exp_max = item["experience_max_years"]
+
+    use_item_comp = (
+        existing["compensation_period"] == "unknown"
+        and existing["stipend_min"] is None
+        and existing["salary_min"] is None
+        and item["compensation_period"] != "unknown"
+    )
+    return {
+        "description": existing["description"] or item["description"],
+        "responsibilities": existing["responsibilities"] or item["responsibilities"],
+        "employment_type": item["employment_type"] if existing["employment_type"] == "Unknown" and item["employment_type"] != "Unknown" else existing["employment_type"],
+        "work_mode": item["work_mode"] if existing["work_mode"] == "Not specified" and item["work_mode"] != "Not specified" else existing["work_mode"],
+        "geo_eligibility": existing["geo_eligibility"] or item["geo_eligibility"],
+        "domain": item["domain"] if existing["domain"] == "Other" and item["domain"] != "Other" else existing["domain"],
+        "experience_required": exp_req,
+        "experience_min_years": exp_min,
+        "experience_max_years": exp_max,
+        "deadline": existing["deadline"] or item["deadline"],
+        "company_logo": existing["company_logo"] or item["company_logo"],
+        "company_career_url": existing["company_career_url"] or item["company_career_url"],
+        "stipend_min": item["stipend_min"] if use_item_comp else existing["stipend_min"],
+        "stipend_max": item["stipend_max"] if use_item_comp else existing["stipend_max"],
+        "salary_min": item["salary_min"] if use_item_comp else existing["salary_min"],
+        "salary_max": item["salary_max"] if use_item_comp else existing["salary_max"],
+        "currency": item["currency"] if use_item_comp else existing["currency"],
+        "compensation_period": item["compensation_period"] if use_item_comp else existing["compensation_period"],
+        "compensation_text": item["compensation_text"] if use_item_comp else existing["compensation_text"],
+    }
+
+
+def upsert_source_batch(
+    source_id: str,
+    raw_records: list,
+    mark_missing_inactive: bool = False,
+    complete_snapshot: bool = False,
+) -> dict:
     """
-    Validates, deduplicates, and persists normalized records from a single source.
-    Preserves cross-source provenance in `also_seen_on` without overwriting distinct roles.
+    Validates, deduplicates, merges cross-source provenance, handles reposts,
+    and persists normalized records cleanly in a transaction.
     """
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     today_str = now_iso[:10]
 
-    fetched = len(raw_records)
+    fetched = len(raw_records) if isinstance(raw_records, list) else 0
     inserted = 0
     updated = 0
     rejected = 0
@@ -671,132 +972,275 @@ def upsert_source_batch(source_id: str, raw_records: list, mark_missing_inactive
     conn = database.get_db()
     cursor = conn.cursor()
 
-    for raw in raw_records:
-        item, err = normalize_and_validate_opportunity(raw)
-        if err or not item:
-            rejected += 1
-            continue
+    try:
+        for raw in (raw_records or []):
+            item, err = normalize_and_validate_opportunity(raw)
+            if err or not item:
+                rejected += 1
+                continue
 
-        seen_external_ids.add(item["external_id"])
-        is_expired = bool(item["deadline"] and item["deadline"] < today_str)
-        is_active = 0 if is_expired else 1
-        verif_status = "expired" if is_expired else "verified"
+            seen_external_ids.add(item["external_id"])
+            is_expired = bool(item["deadline"] and item["deadline"] < today_str)
+            if item["is_closed"]:
+                is_active = 0
+                lifecycle_status = "closed"
+                verif_status = "closed"
+            elif is_expired:
+                is_active = 0
+                lifecycle_status = "expired"
+                verif_status = "expired"
+            else:
+                is_active = 1
+                lifecycle_status = "active"
+                verif_status = "verified"
 
-        # 1. Exact match within same source
-        cursor.execute(
-            "SELECT id FROM opportunities WHERE source_id = ? AND external_id = ?",
-            (item["source_id"], item["external_id"]),
-        )
-        existing_same = cursor.fetchone()
+            # 1. Exact platform + external_id match
+            cursor.execute(
+                "SELECT * FROM opportunities WHERE source_id = ? AND external_id = ?",
+                (item["source_id"], item["external_id"]),
+            )
+            existing_same = cursor.fetchone()
 
-        if existing_same:
+            if existing_same:
+                prev_row = dict(existing_same)
+                was_inactive = (prev_row.get("is_active") == 0) or (prev_row.get("lifecycle_status") in ("expired", "closed"))
+                is_repost = bool(was_inactive and is_active == 1)
+                try:
+                    prev_skills = json.loads(prev_row.get("required_skills") or "[]")
+                except Exception:
+                    prev_skills = []
+                try:
+                    prev_grad = json.loads(prev_row.get("graduation_years") or "[]")
+                except Exception:
+                    prev_grad = []
+                merged_skills = sorted(set(prev_skills).union(set(item["required_skills"])))
+                merged_grad = sorted(set(prev_grad).union(set(item["graduation_years"])))
+
+                cursor.execute("""
+                    UPDATE opportunities SET
+                        dedup_key = ?, canonical_listing_url = ?, canonical_application_url = ?,
+                        title = ?, normalized_title = ?, company_name = ?,
+                        company_logo = COALESCE(NULLIF(?, ''), company_logo),
+                        description = ?, responsibilities = ?,
+                        employment_type = ?, original_employment_type = ?,
+                        work_mode = ?, original_work_mode = ?,
+                        location = ?, location_country = ?, geo_eligibility = ?,
+                        domain = ?, required_skills = ?, graduation_years = ?,
+                        stipend_min = ?, stipend_max = ?, salary_min = ?, salary_max = ?,
+                        currency = ?, compensation_period = ?, compensation_text = ?,
+                        experience_required = ?, experience_min_years = ?, experience_max_years = ?,
+                        original_listing_url = ?, application_url = ?,
+                        company_career_url = COALESCE(NULLIF(?, ''), company_career_url),
+                        posted_at = COALESCE(?, posted_at), deadline = ?,
+                        last_verified_at = ?, last_synced_at = ?,
+                        missed_sync_count = 0, verification_failure_count = 0,
+                        repost_count = COALESCE(repost_count, 0) + ?,
+                        last_reposted_at = CASE WHEN ? THEN ? ELSE last_reposted_at END,
+                        is_active = ?, lifecycle_status = ?, verification_status = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (
+                    item["dedup_key"], item["canonical_listing_url"], item["canonical_application_url"],
+                    item["title"], item["normalized_title"], item["company_name"],
+                    item["company_logo"],
+                    item["description"], item["responsibilities"],
+                    item["employment_type"], item["original_employment_type"],
+                    item["work_mode"], item["original_work_mode"],
+                    item["location"], item["location_country"], item["geo_eligibility"],
+                    item["domain"], json.dumps(merged_skills), json.dumps(merged_grad),
+                    item["stipend_min"], item["stipend_max"], item["salary_min"], item["salary_max"],
+                    item["currency"], item["compensation_period"], item["compensation_text"],
+                    item["experience_required"], item["experience_min_years"], item["experience_max_years"],
+                    item["original_listing_url"], item["application_url"],
+                    item["company_career_url"],
+                    item["posted_at"], item["deadline"],
+                    now_iso, now_iso,
+                    1 if is_repost else 0,
+                    1 if is_repost else 0, now_iso,
+                    is_active, lifecycle_status, verif_status,
+                    prev_row["id"],
+                ))
+                updated += 1
+                continue
+
+            # 2. Canonical URL duplicate lookup (listing URL or application URL, with role/company compatibility guard)
+            url_candidates = cursor.execute(
+                """
+                SELECT * FROM opportunities
+                WHERE (canonical_application_url != '' AND (canonical_application_url = ? OR canonical_application_url = ?))
+                   OR (canonical_listing_url != '' AND (canonical_listing_url = ? OR canonical_listing_url = ?))
+                   OR original_listing_url = ? OR application_url = ?
+                """,
+                (
+                    item["canonical_application_url"], item["canonical_listing_url"],
+                    item["canonical_listing_url"], item["canonical_application_url"],
+                    item["original_listing_url"], item["application_url"],
+                ),
+            ).fetchall()
+
+            url_match = None
+            item_comp_norm = normalize_company_for_dedup(item["company_name"])
+            for cand_row in url_candidates:
+                cand = dict(cand_row)
+                cand_comp_norm = normalize_company_for_dedup(cand.get("company_name") or "")
+                same_company = (
+                    cand_comp_norm == item_comp_norm
+                    or (len(min(cand_comp_norm, item_comp_norm)) >= 4 and (cand_comp_norm in item_comp_norm or item_comp_norm in cand_comp_norm))
+                )
+                if same_company and are_titles_compatible_for_url_dedup(cand.get("title") or "", item["title"]):
+                    url_match = cand
+                    break
+
+            # 3. Cross-source canonical dedup_key lookup (or same-source closed/expired repost)
+            dup_target = url_match
+            if dup_target is None:
+                dk_candidates = cursor.execute(
+                    "SELECT * FROM opportunities WHERE dedup_key = ?",
+                    (item["dedup_key"],),
+                ).fetchall()
+                for cand_row in dk_candidates:
+                    cand = dict(cand_row)
+                    if cand["source_id"] != item["source_id"]:
+                        dup_target = cand
+                        break
+                    # Same source & same dedup_key: only treat as repost when prior row was expired/closed
+                    if cand.get("is_active") == 0 or cand.get("lifecycle_status") in ("expired", "closed"):
+                        dup_target = cand
+                        break
+
+            if dup_target is not None:
+                try:
+                    also_list = json.loads(dup_target.get("also_seen_on") or "[]")
+                except Exception:
+                    also_list = []
+                if dup_target["source_id"] != item["source_id"]:
+                    also_list = _merge_provenance_entry(also_list, item, now_iso)
+
+                try:
+                    existing_skills = json.loads(dup_target.get("required_skills") or "[]")
+                except Exception:
+                    existing_skills = []
+                try:
+                    existing_grad = json.loads(dup_target.get("graduation_years") or "[]")
+                except Exception:
+                    existing_grad = []
+                merged_skills = sorted(set(existing_skills).union(set(item["required_skills"])))
+                merged_grad = sorted(set(existing_grad).union(set(item["graduation_years"])))
+
+                was_inactive = (dup_target.get("is_active") == 0) or (dup_target.get("lifecycle_status") in ("expired", "closed"))
+                is_repost = bool(was_inactive and is_active == 1)
+                enriched = _enrich_missing_fields(dup_target, item)
+
+                new_ext_id = item["external_id"] if (is_repost and dup_target["source_id"] == item["source_id"]) else dup_target["external_id"]
+                new_orig_url = item["original_listing_url"] if (is_repost and dup_target["source_id"] == item["source_id"]) else dup_target["original_listing_url"]
+                new_app_url = item["application_url"] if (is_repost and dup_target["source_id"] == item["source_id"]) else dup_target["application_url"]
+                new_can_list = item["canonical_listing_url"] if (is_repost and dup_target["source_id"] == item["source_id"]) else (dup_target.get("canonical_listing_url") or canonicalize_url(new_orig_url))
+                new_can_app = item["canonical_application_url"] if (is_repost and dup_target["source_id"] == item["source_id"]) else (dup_target.get("canonical_application_url") or canonicalize_url(new_app_url))
+
+                final_active = is_active if (dup_target["source_id"] == item["source_id"] or is_repost or is_active == 1) else dup_target["is_active"]
+                final_lifecycle = lifecycle_status if (dup_target["source_id"] == item["source_id"] or is_repost or is_active == 1) else dup_target.get("lifecycle_status", "active")
+                final_verif = verif_status if (dup_target["source_id"] == item["source_id"] or is_repost or is_active == 1) else dup_target.get("verification_status", "verified")
+
+                cursor.execute("""
+                    UPDATE opportunities SET
+                        external_id = ?, original_listing_url = ?, application_url = ?,
+                        canonical_listing_url = ?, canonical_application_url = ?,
+                        also_seen_on = ?, required_skills = ?, graduation_years = ?,
+                        description = ?, responsibilities = ?, employment_type = ?, work_mode = ?,
+                        geo_eligibility = ?, domain = ?,
+                        experience_required = ?, experience_min_years = ?, experience_max_years = ?,
+                        stipend_min = ?, stipend_max = ?, salary_min = ?, salary_max = ?,
+                        currency = ?, compensation_period = ?, compensation_text = ?,
+                        company_logo = ?, company_career_url = ?,
+                        posted_at = COALESCE(?, posted_at),
+                        deadline = COALESCE(?, deadline),
+                        last_verified_at = ?, last_synced_at = ?,
+                        missed_sync_count = 0, verification_failure_count = 0,
+                        repost_count = COALESCE(repost_count, 0) + ?,
+                        last_reposted_at = CASE WHEN ? THEN ? ELSE last_reposted_at END,
+                        is_active = ?, lifecycle_status = ?, verification_status = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                """, (
+                    new_ext_id, new_orig_url, new_app_url, new_can_list, new_can_app,
+                    json.dumps(also_list), json.dumps(merged_skills), json.dumps(merged_grad),
+                    enriched["description"], enriched["responsibilities"], enriched["employment_type"], enriched["work_mode"],
+                    enriched["geo_eligibility"], enriched["domain"],
+                    enriched["experience_required"], enriched["experience_min_years"], enriched["experience_max_years"],
+                    enriched["stipend_min"], enriched["stipend_max"], enriched["salary_min"], enriched["salary_max"],
+                    enriched["currency"], enriched["compensation_period"], enriched["compensation_text"],
+                    enriched["company_logo"], enriched["company_career_url"],
+                    item["posted_at"], item["deadline"] if is_repost else enriched["deadline"],
+                    now_iso, now_iso,
+                    1 if is_repost else 0,
+                    1 if is_repost else 0, now_iso,
+                    final_active, final_lifecycle, final_verif,
+                    dup_target["id"],
+                ))
+                updated += 1
+                continue
+
+            # 4. Insert new distinct opportunity record
             cursor.execute("""
-                UPDATE opportunities SET
-                    dedup_key = ?, title = ?, normalized_title = ?, company_name = ?,
-                    company_logo = ?, description = ?, responsibilities = ?,
-                    employment_type = ?, original_employment_type = ?,
-                    work_mode = ?, original_work_mode = ?,
-                    location = ?, location_country = ?, geo_eligibility = ?,
-                    domain = ?, required_skills = ?,
-                    stipend_min = ?, stipend_max = ?, salary_min = ?, salary_max = ?,
-                    currency = ?, compensation_period = ?, compensation_text = ?,
-                    experience_required = ?, experience_min_years = ?, experience_max_years = ?,
-                    original_listing_url = ?, application_url = ?, company_career_url = ?,
-                    posted_at = COALESCE(?, posted_at), deadline = ?,
-                    last_verified_at = ?, last_synced_at = ?,
-                    is_active = ?, verification_status = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
+                INSERT INTO opportunities (
+                    external_id, dedup_key, canonical_listing_url, canonical_application_url,
+                    title, normalized_title, company_name, company_logo,
+                    description, responsibilities, employment_type, original_employment_type,
+                    work_mode, original_work_mode, location, location_country, geo_eligibility,
+                    domain, required_skills, graduation_years,
+                    stipend_min, stipend_max, salary_min, salary_max,
+                    currency, compensation_period, compensation_text,
+                    experience_required, experience_min_years, experience_max_years,
+                    source_id, source_name, source_logo, original_listing_url,
+                    application_url, company_career_url, also_seen_on,
+                    posted_at, deadline, first_seen_at, last_verified_at, last_synced_at,
+                    missed_sync_count, verification_failure_count, repost_count,
+                    is_active, lifecycle_status, verification_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
             """, (
-                item["dedup_key"], item["title"], item["normalized_title"], item["company_name"],
-                item["company_logo"], item["description"], item["responsibilities"],
-                item["employment_type"], item["original_employment_type"],
-                item["work_mode"], item["original_work_mode"],
-                item["location"], item["location_country"], item["geo_eligibility"],
-                item["domain"], json.dumps(item["required_skills"]),
+                item["external_id"], item["dedup_key"], item["canonical_listing_url"], item["canonical_application_url"],
+                item["title"], item["normalized_title"], item["company_name"], item["company_logo"],
+                item["description"], item["responsibilities"], item["employment_type"], item["original_employment_type"],
+                item["work_mode"], item["original_work_mode"], item["location"], item["location_country"], item["geo_eligibility"],
+                item["domain"], json.dumps(item["required_skills"]), json.dumps(item["graduation_years"]),
                 item["stipend_min"], item["stipend_max"], item["salary_min"], item["salary_max"],
                 item["currency"], item["compensation_period"], item["compensation_text"],
                 item["experience_required"], item["experience_min_years"], item["experience_max_years"],
-                item["original_listing_url"], item["application_url"], item["company_career_url"],
-                item["posted_at"], item["deadline"],
-                now_iso, now_iso, is_active, verif_status,
-                existing_same["id"],
+                item["source_id"], item["source_name"], item["source_logo"], item["original_listing_url"],
+                item["application_url"], item["company_career_url"], "[]",
+                item["posted_at"], item["deadline"], now_iso, now_iso, now_iso,
+                is_active, lifecycle_status, verif_status,
             ))
-            updated += 1
-            continue
+            inserted += 1
 
-        # 2. Cross-source duplicate detection (by dedup_key or identical listing URL)
-        cursor.execute(
-            "SELECT id, source_id, also_seen_on, required_skills FROM opportunities WHERE dedup_key = ? OR original_listing_url = ? LIMIT 1",
-            (item["dedup_key"], item["original_listing_url"]),
-        )
-        cross_dup = cursor.fetchone()
-        if cross_dup and cross_dup["source_id"] != item["source_id"]:
-            try:
-                also_list = json.loads(cross_dup["also_seen_on"] or "[]")
-            except Exception:
-                also_list = []
-            if not any(e.get("source_id") == item["source_id"] for e in also_list):
-                also_list.append({
-                    "source_id": item["source_id"],
-                    "source_name": item["source_name"],
-                    "original_listing_url": item["original_listing_url"],
-                })
-            try:
-                existing_skills = json.loads(cross_dup["required_skills"] or "[]")
-            except Exception:
-                existing_skills = []
-            merged_skills = sorted(set(existing_skills).union(set(item["required_skills"])))
-            cursor.execute("""
-                UPDATE opportunities
-                SET also_seen_on = ?, required_skills = ?, last_verified_at = ?, last_synced_at = ?,
-                    is_active = ?, verification_status = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-            """, (json.dumps(also_list), json.dumps(merged_skills), now_iso, now_iso, is_active, verif_status, cross_dup["id"]))
-            updated += 1
-            continue
+        # Reliable closure detection ONLY on authoritative untruncated snapshot success
+        if (mark_missing_inactive or complete_snapshot) and seen_external_ids:
+            placeholders = ", ".join(["?"] * len(seen_external_ids))
+            if mark_missing_inactive:
+                cursor.execute(f"""
+                    UPDATE opportunities
+                    SET is_active = 0, lifecycle_status = 'closed', verification_status = 'closed',
+                        missed_sync_count = COALESCE(missed_sync_count, 0) + 1, updated_at = CURRENT_TIMESTAMP
+                    WHERE source_id = ? AND is_active = 1 AND external_id NOT IN ({placeholders})
+                """, [source_id] + list(seen_external_ids))
+            else:
+                cursor.execute(f"""
+                    UPDATE opportunities
+                    SET missed_sync_count = COALESCE(missed_sync_count, 0) + 1,
+                        lifecycle_status = CASE WHEN COALESCE(missed_sync_count, 0) + 1 >= 2 THEN 'closed' ELSE 'unverified' END,
+                        verification_status = CASE WHEN COALESCE(missed_sync_count, 0) + 1 >= 2 THEN 'closed' ELSE 'unverified' END,
+                        is_active = CASE WHEN COALESCE(missed_sync_count, 0) + 1 >= 2 THEN 0 ELSE 1 END,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE source_id = ? AND is_active = 1 AND external_id NOT IN ({placeholders})
+                """, [source_id] + list(seen_external_ids))
 
-        # 3. Insert new opportunity record
-        cursor.execute("""
-            INSERT INTO opportunities (
-                external_id, dedup_key, title, normalized_title, company_name, company_logo,
-                description, responsibilities, employment_type, original_employment_type,
-                work_mode, original_work_mode, location, location_country, geo_eligibility,
-                domain, required_skills, stipend_min, stipend_max, salary_min, salary_max,
-                currency, compensation_period, compensation_text,
-                experience_required, experience_min_years, experience_max_years,
-                source_id, source_name, source_logo, original_listing_url,
-                application_url, company_career_url, also_seen_on,
-                posted_at, deadline, first_seen_at, last_verified_at, last_synced_at,
-                is_active, verification_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            item["external_id"], item["dedup_key"], item["title"], item["normalized_title"],
-            item["company_name"], item["company_logo"], item["description"], item["responsibilities"],
-            item["employment_type"], item["original_employment_type"],
-            item["work_mode"], item["original_work_mode"],
-            item["location"], item["location_country"], item["geo_eligibility"],
-            item["domain"], json.dumps(item["required_skills"]),
-            item["stipend_min"], item["stipend_max"], item["salary_min"], item["salary_max"],
-            item["currency"], item["compensation_period"], item["compensation_text"],
-            item["experience_required"], item["experience_min_years"], item["experience_max_years"],
-            item["source_id"], item["source_name"], item["source_logo"], item["original_listing_url"],
-            item["application_url"], item["company_career_url"], "[]",
-            item["posted_at"], item["deadline"], now_iso, now_iso, now_iso,
-            is_active, verif_status,
-        ))
-        inserted += 1
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
-    # Mark missing listings from this source as expired/stale if full snapshot succeeded
-    if mark_missing_inactive and seen_external_ids:
-        placeholders = ", ".join(["?"] * len(seen_external_ids))
-        cursor.execute(f"""
-            UPDATE opportunities
-            SET is_active = 0, verification_status = 'expired', updated_at = CURRENT_TIMESTAMP
-            WHERE source_id = ? AND is_active = 1 AND external_id NOT IN ({placeholders})
-        """, [source_id] + list(seen_external_ids))
-
-    conn.commit()
-    conn.close()
     return {
         "fetched": fetched,
         "new": inserted,
@@ -805,8 +1249,38 @@ def upsert_source_batch(source_id: str, raw_records: list, mark_missing_inactive
     }
 
 
+def record_source_verification_failure(source_id: str, reason: str = ""):
+    """
+    Records a transient upstream connector failure without closing valid listings.
+    Only unverified or repeatedly failing active records transition to 'failed_verification'.
+    """
+    now = datetime.now(timezone.utc)
+    reverify_cutoff = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    conn = database.get_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        UPDATE opportunities
+        SET verification_failure_count = COALESCE(verification_failure_count, 0) + 1,
+            lifecycle_status = CASE
+                WHEN last_verified_at IS NULL OR last_verified_at < ? OR COALESCE(verification_failure_count, 0) + 1 >= 2
+                THEN 'failed_verification'
+                ELSE lifecycle_status
+            END,
+            verification_status = CASE
+                WHEN last_verified_at IS NULL OR last_verified_at < ? OR COALESCE(verification_failure_count, 0) + 1 >= 2
+                THEN 'failed_verification'
+                ELSE verification_status
+            END,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE source_id = ? AND is_active = 1
+    """, (reverify_cutoff, reverify_cutoff, source_id))
+    conn.commit()
+    conn.close()
+
+
 def refresh_freshness_and_expirations():
-    """Marks past-deadline records expired and unverified older records stale."""
+    """Marks past-deadline records expired and unverified older records stale/unverified."""
     now = datetime.now(timezone.utc)
     today_str = now.strftime("%Y-%m-%d")
     stale_cutoff = (now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -815,13 +1289,17 @@ def refresh_freshness_and_expirations():
     cursor = conn.cursor()
     cursor.execute("""
         UPDATE opportunities
-        SET is_active = 0, verification_status = 'expired', updated_at = CURRENT_TIMESTAMP
+        SET is_active = 0, lifecycle_status = 'expired', verification_status = 'expired',
+            updated_at = CURRENT_TIMESTAMP
         WHERE is_active = 1 AND deadline IS NOT NULL AND deadline != '' AND deadline < ?
     """, (today_str,))
     cursor.execute("""
         UPDATE opportunities
-        SET verification_status = 'stale', updated_at = CURRENT_TIMESTAMP
-        WHERE is_active = 1 AND last_verified_at IS NOT NULL AND last_verified_at < ?
+        SET lifecycle_status = 'unverified', verification_status = 'stale',
+            updated_at = CURRENT_TIMESTAMP
+        WHERE is_active = 1
+          AND lifecycle_status NOT IN ('failed_verification', 'closed', 'expired')
+          AND (last_verified_at IS NULL OR last_verified_at < ?)
     """, (stale_cutoff,))
     conn.commit()
     conn.close()

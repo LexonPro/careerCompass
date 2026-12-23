@@ -174,17 +174,31 @@ def evaluate_eligibility(opp: dict, profile: dict, today_str: str = None) -> dic
     unverified_notes = []
     matched_prefs = {"employment_type": False, "work_mode": False, "location": False, "experience": False}
 
-    # 1. Active status & deadline check
-    if not opp.get("is_active", True) or opp.get("verification_status") == "expired":
-        rejections.append("Opportunity is inactive or expired")
+    # 1. Active status, lifecycle & deadline check
+    verif_status = (opp.get("verification_status") or "").lower()
+    lifecycle_status = (opp.get("lifecycle_status") or "").lower()
+    if (
+        not opp.get("is_active", True)
+        or verif_status in ("expired", "closed")
+        or lifecycle_status in ("expired", "closed")
+    ):
+        rejections.append("Opportunity is inactive, closed, or expired")
+    if lifecycle_status == "failed_verification" or verif_status == "failed_verification":
+        unverified_notes.append("Upstream source temporarily failed re-verification; confirm listing is still open")
+    elif lifecycle_status == "unverified" or verif_status in ("stale", "unverified"):
+        unverified_notes.append("Listing has not been re-verified recently; confirm open status before applying")
     deadline = (opp.get("deadline") or "").strip()[:10]
     if deadline and deadline < today_str:
         rejections.append(f"Application deadline passed ({deadline})")
 
-    # 2. Graduation-year eligibility check (never infer/fabricate when absent)
-    req_grad_years = opportunity_aggregator.extract_graduation_years(
-        opp.get("title") or "", opp.get("description") or ""
-    )
+    # 2. Graduation-year eligibility check (prefer normalized DB field, fallback cleanly)
+    stored_grad = opp.get("graduation_years")
+    if isinstance(stored_grad, list) and stored_grad:
+        req_grad_years = sorted({int(y) for y in stored_grad if str(y).isdigit()})
+    else:
+        req_grad_years = opportunity_aggregator.extract_graduation_years(
+            opp.get("title") or "", opp.get("description") or ""
+        )
     cand_grad_raw = profile.get("graduation_year")
     cand_grad = int(cand_grad_raw) if cand_grad_raw not in (None, "") else None
     if req_grad_years:

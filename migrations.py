@@ -672,10 +672,97 @@ def _migration_003_security_rbac_and_isolation(conn: sqlite3.Connection):
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_scans_user_session ON scans(user_id, session_token, id DESC)")
 
 
+def _migration_004_phase3_aggregation_quality(conn: sqlite3.Connection):
+    """
+    Adds canonical URLs, extracted graduation years, lifecycle states, repost/miss tracking,
+    and incremental sync cursor/failure tracking for Phase 3 aggregation quality.
+    """
+    cursor = conn.cursor()
+
+    opp_cols = _get_table_columns(cursor, "opportunities")
+    if opp_cols:
+        opp_additions = [
+            ("canonical_listing_url", "TEXT DEFAULT ''"),
+            ("canonical_application_url", "TEXT DEFAULT ''"),
+            ("graduation_years", "TEXT DEFAULT '[]'"),
+            ("lifecycle_status", "TEXT NOT NULL DEFAULT 'active'"),
+            ("missed_sync_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("verification_failure_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("repost_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_reposted_at", "DATETIME"),
+        ]
+        for col_name, col_def in opp_additions:
+            if col_name not in opp_cols:
+                cursor.execute(f"ALTER TABLE opportunities ADD COLUMN {col_name} {col_def}")
+
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_opp_canon_list_url ON opportunities(canonical_listing_url)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_opp_canon_app_url ON opportunities(canonical_application_url)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_opp_lifecycle ON opportunities(lifecycle_status, is_active)")
+
+        # Backfill lifecycle_status faithfully from existing verification_status & is_active flags
+        cursor.execute("""
+            UPDATE opportunities
+            SET lifecycle_status = CASE
+                WHEN is_active = 0 AND verification_status = 'closed' THEN 'closed'
+                WHEN is_active = 0 OR verification_status = 'expired' THEN 'expired'
+                WHEN verification_status IN ('stale', 'unverified') THEN 'unverified'
+                WHEN verification_status = 'failed_verification' THEN 'failed_verification'
+                ELSE 'active'
+            END
+        """)
+
+        # Backfill canonical URLs, dedup keys, and explicit graduation years on existing rows
+        rows = cursor.execute(
+            "SELECT id, title, company_name, location, employment_type, description, original_listing_url, application_url "
+            "FROM opportunities"
+        ).fetchall()
+        if rows:
+            try:
+                import opportunity_aggregator
+                updates = []
+                for r in rows:
+                    oid, title, comp, loc, emp, desc, orig_u, app_u = r
+                    can_list = opportunity_aggregator.canonicalize_url(orig_u or "")
+                    can_app = opportunity_aggregator.canonicalize_url(app_u or orig_u or "")
+                    grad_yrs = opportunity_aggregator.extract_graduation_years(title or "", desc or "")
+                    norm_title = opportunity_aggregator.normalize_title_for_dedup(title or "")
+                    dk = opportunity_aggregator.compute_dedup_key(title or "", comp or "", loc or "", emp or "Unknown")
+                    updates.append((
+                        can_list,
+                        can_app,
+                        json.dumps(grad_yrs),
+                        norm_title[:200],
+                        dk,
+                        oid,
+                    ))
+                cursor.executemany(
+                    "UPDATE opportunities SET canonical_listing_url = ?, canonical_application_url = ?, "
+                    "graduation_years = ?, normalized_title = ?, dedup_key = ? WHERE id = ?",
+                    updates,
+                )
+            except Exception:
+                pass
+
+    src_cols = _get_table_columns(cursor, "opportunity_sources")
+    if src_cols:
+        if "last_cursor" not in src_cols:
+            cursor.execute("ALTER TABLE opportunity_sources ADD COLUMN last_cursor TEXT")
+        if "consecutive_failures" not in src_cols:
+            cursor.execute("ALTER TABLE opportunity_sources ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0")
+
+    log_cols = _get_table_columns(cursor, "sync_logs")
+    if log_cols:
+        if "sync_mode" not in log_cols:
+            cursor.execute("ALTER TABLE sync_logs ADD COLUMN sync_mode TEXT DEFAULT 'incremental'")
+        if "pages_fetched" not in log_cols:
+            cursor.execute("ALTER TABLE sync_logs ADD COLUMN pages_fetched INTEGER DEFAULT 1")
+
+
 MIGRATIONS = [
     (1, "001_discovery_and_applications", _migration_001_discovery_and_applications),
     (2, "002_add_jobicy_himalayas_update_themuse", _migration_002_add_jobicy_himalayas),
     (3, "003_security_rbac_and_isolation", _migration_003_security_rbac_and_isolation),
+    (4, "004_phase3_aggregation_quality", _migration_004_phase3_aggregation_quality),
 ]
 
 

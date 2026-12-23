@@ -1290,6 +1290,527 @@ class CareerCompassFullTestSuite(unittest.TestCase):
             conn.commit()
             conn.close()
 
+    def test_16_phase3_aggregation_and_data_quality(self):
+        """Verify Phase 3 standardization, dedup, retries, pagination, incremental sync, lifecycle states, and Phase 2 compatibility."""
+        import recommender
+
+        now = datetime.now(timezone.utc)
+        recent_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        old_verified_iso = (now - timedelta(days=9)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        two_days_ago_iso = (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        future_deadline = (now + timedelta(days=25)).strftime("%Y-%m-%d")
+        past_deadline = (now - timedelta(days=3)).strftime("%Y-%m-%d")
+
+        conn = database.get_db()
+        prev_active = [r["id"] for r in conn.execute("SELECT id FROM opportunities WHERE is_active = 1").fetchall()]
+        conn.execute("UPDATE opportunities SET is_active = 0")
+        conn.commit()
+        conn.close()
+
+        try:
+            # 1, 2, 3: Valid ingestion, missing optional fields (never fabricated), and malformed record isolation
+            batch_basic = [
+                None,
+                "not-a-dict",
+                {"external_id": "p3-missing-fields", "title": "No Company"},
+                {
+                    "external_id": "p3-bad-url",
+                    "title": "XSS Job",
+                    "company_name": "BadCo",
+                    "source_id": "remotive",
+                    "original_listing_url": "javascript:alert(1)",
+                },
+                {
+                    "external_id": "p3-valid-1",
+                    "title": "Python &amp; Cloud Engineer (Remote)",
+                    "company_name": "CloudForge Labs",
+                    "description": "<p>Build Flask &amp; AWS microservices. Eligible: Class of 2027.</p>",
+                    "employment_type": "Graduate Program",
+                    "work_mode": "Remote",
+                    "location": "Remote - India",
+                    "stipend_min": 45000,
+                    "stipend_max": 55000,
+                    "currency": "INR",
+                    "source_id": "remotive",
+                    "source_name": "Remotive",
+                    "original_listing_url": "https://remotive.com/jobs/p3-valid-1",
+                    "application_url": "https://careers.cloudforge.example.com/apply/101",
+                    "company_career_url": "https://careers.cloudforge.example.com",
+                    "posted_at": recent_iso,
+                    "deadline": future_deadline,
+                },
+                {
+                    "external_id": "p3-minimal-1",
+                    "title": "Data Trainee",
+                    "company_name": "BareMinimalCo",
+                    "stipend_min": "not-a-number",
+                    "required_skills": "not-a-list",
+                    "source_id": "arbeitnow",
+                    "source_name": "Arbeitnow",
+                    "original_listing_url": "https://www.arbeitnow.com/jobs/p3-minimal-1",
+                },
+            ]
+            res_basic = opportunity_aggregator.upsert_source_batch("remotive", batch_basic)
+            self.assertEqual(res_basic["rejected"], 4)
+            self.assertEqual(res_basic["new"], 2)
+
+            conn = database.get_db()
+            r_valid = database.get_discovered_opportunity_by_id(
+                conn.execute("SELECT id FROM opportunities WHERE external_id = 'p3-valid-1'").fetchone()["id"]
+            )
+            r_min = database.get_discovered_opportunity_by_id(
+                conn.execute("SELECT id FROM opportunities WHERE external_id = 'p3-minimal-1'").fetchone()["id"]
+            )
+            conn.close()
+
+            self.assertEqual(r_valid["title"], "Python & Cloud Engineer (Remote)")
+            self.assertEqual(r_valid["employment_type"], "Graduate Program")
+            self.assertEqual(r_valid["work_mode"], "Remote")
+            self.assertEqual(r_valid["graduation_years"], [2027])
+            self.assertEqual(r_valid["lifecycle_status"], "active")
+            self.assertEqual(r_valid["verification_status"], "verified")
+            self.assertEqual(r_valid["application_url"], "https://careers.cloudforge.example.com/apply/101")
+            self.assertTrue(r_valid["canonical_application_url"].endswith("/apply/101"))
+
+            # Missing optional fields preserved honestly as unknown / None / []
+            self.assertIsNone(r_min["deadline"])
+            self.assertIsNone(r_min["posted_at"])
+            self.assertIsNone(r_min["stipend_min"])
+            self.assertEqual(r_min["compensation_period"], "unknown")
+            self.assertEqual(r_min["experience_required"], "Not specified")
+            self.assertEqual(r_min["work_mode"], "Not specified")
+            self.assertEqual(r_min["employment_type"], "Unknown")
+            self.assertEqual(r_min["graduation_years"], [])
+
+            # 4, 5, 11, 12: Duplicate URLs (tracking params), cross-platform slight title/company variations,
+            # attribution preservation, and application_url preservation
+            res_url1 = opportunity_aggregator.upsert_source_batch("lever", [{
+                "external_id": "p3-url-lever-1",
+                "title": "Backend Developer Intern",
+                "company_name": "NexusCloud Pvt. Ltd.",
+                "description": "Python, Flask, SQL.",
+                "employment_type": "Internship",
+                "work_mode": "",
+                "location": "Bengaluru, Karnataka, India",
+                "source_id": "lever",
+                "source_name": "Official Company Career Pages (Lever)",
+                "original_listing_url": "https://jobs.lever.co/nexuscloud/req-777",
+                "application_url": "https://jobs.lever.co/nexuscloud/req-777/apply",
+                "posted_at": recent_iso,
+            }])
+            self.assertEqual(res_url1["new"], 1)
+
+            # Same listing via another source with tracking query params, http vs https, www., and slightly altered title
+            res_dup_url = opportunity_aggregator.upsert_source_batch("himalayas", [{
+                "external_id": "p3-url-him-1",
+                "title": "Backend Developer (Remote) - Intern",
+                "company_name": "NexusCloud Inc.",
+                "description": "Python, Flask, SQL, Docker microservices.",
+                "employment_type": "Internship",
+                "work_mode": "Remote",
+                "location": "Bangalore, India",
+                "deadline": future_deadline,
+                "source_id": "himalayas",
+                "source_name": "Himalayas",
+                "original_listing_url": "https://himalayas.app/jobs/p3-nexus-backend",
+                "application_url": "http://www.jobs.lever.co/nexuscloud/req-777/apply/?utm_source=himalayas&gh_src=agg",
+                "posted_at": recent_iso,
+            }])
+            self.assertEqual(res_dup_url["new"], 0)
+            self.assertEqual(res_dup_url["updated"], 1)
+
+            conn = database.get_db()
+            merged_rows = conn.execute(
+                "SELECT id FROM opportunities WHERE external_id IN ('p3-url-lever-1', 'p3-url-him-1')"
+            ).fetchall()
+            self.assertEqual(len(merged_rows), 1)
+            merged_opp = database.get_discovered_opportunity_by_id(merged_rows[0]["id"])
+            conn.close()
+
+            # Primary application_url preserved, missing work_mode/deadline enriched, cross-source attribution stored
+            self.assertEqual(merged_opp["application_url"], "https://jobs.lever.co/nexuscloud/req-777/apply")
+            self.assertEqual(merged_opp["work_mode"], "Remote")
+            self.assertEqual(merged_opp["deadline"], future_deadline)
+            self.assertIn("docker", merged_opp["required_skills"])
+            self.assertTrue(
+                any(
+                    a.get("source_id") == "himalayas"
+                    and a.get("original_listing_url") == "https://himalayas.app/jobs/p3-nexus-backend"
+                    and a.get("application_url") == "http://www.jobs.lever.co/nexuscloud/req-777/apply/?utm_source=himalayas&gh_src=agg"
+                    for a in merged_opp["also_seen_on"]
+                )
+            )
+
+            # 6: Similar but distinct vacancies MUST NOT merge
+            distinct_batch = [
+                {
+                    "external_id": "p3-dist-1",
+                    "title": "Platform Engineer I",
+                    "company_name": "CoreSystems",
+                    "employment_type": "Full-time",
+                    "location": "Bengaluru, India",
+                    "source_id": "greenhouse",
+                    "source_name": "Greenhouse",
+                    "original_listing_url": "https://boards.greenhouse.io/coresystems/jobs/1",
+                    "application_url": "https://boards.greenhouse.io/coresystems/jobs/1",
+                },
+                {
+                    "external_id": "p3-dist-2",
+                    "title": "Platform Engineer II",
+                    "company_name": "CoreSystems",
+                    "employment_type": "Full-time",
+                    "location": "Bengaluru, India",
+                    "source_id": "greenhouse",
+                    "source_name": "Greenhouse",
+                    "original_listing_url": "https://boards.greenhouse.io/coresystems/jobs/2",
+                    "application_url": "https://boards.greenhouse.io/coresystems/jobs/2",
+                },
+                {
+                    "external_id": "p3-dist-3",
+                    "title": "Account Executive, AI Sales",
+                    "company_name": "Stripe",
+                    "employment_type": "Full-time",
+                    "location": "San Francisco, CA",
+                    "source_id": "greenhouse",
+                    "source_name": "Greenhouse",
+                    "original_listing_url": "https://stripe.com/jobs/search?gh_jid=90001",
+                    "application_url": "https://stripe.com/jobs/search?gh_jid=90001",
+                },
+                {
+                    "external_id": "p3-dist-4",
+                    "title": "Account Executive, AI Sales",
+                    "company_name": "Stripe",
+                    "employment_type": "Full-time",
+                    "location": "San Francisco, CA",
+                    "source_id": "greenhouse",
+                    "source_name": "Greenhouse",
+                    "original_listing_url": "https://stripe.com/jobs/search?gh_jid=90002",
+                    "application_url": "https://stripe.com/jobs/search?gh_jid=90002",
+                },
+                {
+                    # Different roles sharing generic /careers URL MUST stay separate
+                    "external_id": "p3-portal-fe",
+                    "title": "Frontend Developer Intern",
+                    "company_name": "PortalCo",
+                    "employment_type": "Internship",
+                    "source_id": "remotive",
+                    "source_name": "Remotive",
+                    "original_listing_url": "https://portalco.example.com/fe-intern",
+                    "application_url": "https://portalco.example.com/careers",
+                },
+                {
+                    "external_id": "p3-portal-be",
+                    "title": "Backend Developer Intern",
+                    "company_name": "PortalCo",
+                    "employment_type": "Internship",
+                    "source_id": "arbeitnow",
+                    "source_name": "Arbeitnow",
+                    "original_listing_url": "https://portalco.example.com/be-intern",
+                    "application_url": "https://portalco.example.com/careers",
+                },
+            ]
+            res_dist = opportunity_aggregator.upsert_source_batch("greenhouse", distinct_batch)
+            self.assertEqual(res_dist["new"], 6)
+
+            # 7: Expired opportunity & Repost reactivation (preserving first_seen_at)
+            opportunity_aggregator.upsert_source_batch("jobicy", [{
+                "external_id": "p3-repost-old",
+                "title": "MLOps Intern",
+                "company_name": "VectorOps",
+                "employment_type": "Internship",
+                "location": "India",
+                "source_id": "jobicy",
+                "source_name": "Jobicy",
+                "original_listing_url": "https://jobicy.com/jobs/p3-repost-old",
+                "deadline": past_deadline,
+            }])
+            conn = database.get_db()
+            exp_row = dict(conn.execute("SELECT * FROM opportunities WHERE external_id = 'p3-repost-old'").fetchone())
+            conn.close()
+            self.assertEqual(exp_row["is_active"], 0)
+            self.assertEqual(exp_row["lifecycle_status"], "expired")
+            self.assertEqual(exp_row["verification_status"], "expired")
+
+            repost_res = opportunity_aggregator.upsert_source_batch("jobicy", [{
+                "external_id": "p3-repost-new",
+                "title": "MLOps Intern",
+                "company_name": "VectorOps",
+                "employment_type": "Internship",
+                "location": "India",
+                "source_id": "jobicy",
+                "source_name": "Jobicy",
+                "original_listing_url": "https://jobicy.com/jobs/p3-repost-new",
+                "application_url": "https://vectorops.example.com/apply/mlops",
+                "deadline": future_deadline,
+                "posted_at": recent_iso,
+            }])
+            self.assertEqual(repost_res["updated"], 1)
+            conn = database.get_db()
+            repost_row = dict(conn.execute("SELECT * FROM opportunities WHERE id = ?", (exp_row["id"],)).fetchone())
+            conn.close()
+            self.assertEqual(repost_row["is_active"], 1)
+            self.assertEqual(repost_row["lifecycle_status"], "active")
+            self.assertGreaterEqual(repost_row["repost_count"], 1)
+            self.assertEqual(repost_row["first_seen_at"], exp_row["first_seen_at"])
+            self.assertEqual(repost_row["application_url"], "https://vectorops.example.com/apply/mlops")
+
+            # 13: Stale listing (>7d unverified) and 2-strike reliable closure on authoritative complete snapshots
+            opportunity_aggregator.upsert_source_batch("ashby", [
+                {
+                    "external_id": "p3-ashby-keep",
+                    "title": "Founding Systems Engineer",
+                    "company_name": "KeepCo",
+                    "employment_type": "Full-time",
+                    "source_id": "ashby",
+                    "source_name": "Ashby",
+                    "original_listing_url": "https://jobs.ashbyhq.com/keepco/1",
+                },
+                {
+                    "external_id": "p3-ashby-vanish",
+                    "title": "Closing Soon Engineer",
+                    "company_name": "VanishCo",
+                    "employment_type": "Full-time",
+                    "source_id": "ashby",
+                    "source_name": "Ashby",
+                    "original_listing_url": "https://jobs.ashbyhq.com/vanishco/2",
+                },
+            ], complete_snapshot=True)
+            conn = database.get_db()
+            conn.execute(
+                "UPDATE opportunities SET last_verified_at = ? WHERE external_id = 'p3-ashby-keep'",
+                (old_verified_iso,),
+            )
+            conn.commit()
+            conn.close()
+
+            opportunity_aggregator.refresh_freshness_and_expirations()
+            conn = database.get_db()
+            stale_row = dict(conn.execute("SELECT lifecycle_status, verification_status, is_active FROM opportunities WHERE external_id = 'p3-ashby-keep'").fetchone())
+            conn.close()
+            self.assertEqual(stale_row["lifecycle_status"], "unverified")
+            self.assertEqual(stale_row["verification_status"], "stale")
+            self.assertEqual(stale_row["is_active"], 1)
+
+            # Complete snapshot omits p3-ashby-vanish once -> unverified (not closed prematurely!)
+            keep_only = [{
+                "external_id": "p3-ashby-keep",
+                "title": "Founding Systems Engineer",
+                "company_name": "KeepCo",
+                "employment_type": "Full-time",
+                "source_id": "ashby",
+                "source_name": "Ashby",
+                "original_listing_url": "https://jobs.ashbyhq.com/keepco/1",
+            }]
+            opportunity_aggregator.upsert_source_batch("ashby", keep_only, complete_snapshot=True)
+            conn = database.get_db()
+            strike1 = dict(conn.execute("SELECT is_active, lifecycle_status, missed_sync_count FROM opportunities WHERE external_id = 'p3-ashby-vanish'").fetchone())
+            conn.close()
+            self.assertEqual(strike1["is_active"], 1)
+            self.assertEqual(strike1["lifecycle_status"], "unverified")
+            self.assertEqual(strike1["missed_sync_count"], 1)
+
+            # Second consecutive complete snapshot omission -> closed reliably
+            opportunity_aggregator.upsert_source_batch("ashby", keep_only, complete_snapshot=True)
+            conn = database.get_db()
+            strike2 = dict(conn.execute("SELECT is_active, lifecycle_status, verification_status, missed_sync_count FROM opportunities WHERE external_id = 'p3-ashby-vanish'").fetchone())
+            conn.close()
+            self.assertEqual(strike2["is_active"], 0)
+            self.assertEqual(strike2["lifecycle_status"], "closed")
+            self.assertEqual(strike2["verification_status"], "closed")
+            self.assertGreaterEqual(strike2["missed_sync_count"], 2)
+
+            # 8: Temporary platform failure MUST NOT close existing active opportunities
+            conn = database.get_db()
+            conn.execute(
+                "UPDATE opportunities SET last_verified_at = ? WHERE external_id = 'p3-repost-new'",
+                (two_days_ago_iso,),
+            )
+            conn.commit()
+            conn.close()
+            with patch.dict(
+                sync_service.CONNECTOR_REGISTRY,
+                {
+                    "jobicy": lambda since_iso=None, incremental=True: (_ for _ in ()).throw(
+                        sync_service.SourceConnectorError("Upstream HTTP 503")
+                    ),
+                    "remotive": lambda since_iso=None, incremental=True: [{
+                        "external_id": "p3-rem-ok",
+                        "title": "DevOps Intern",
+                        "company_name": "ReliableCloud",
+                        "employment_type": "Internship",
+                        "source_id": "remotive",
+                        "source_name": "Remotive",
+                        "original_listing_url": "https://remotive.com/jobs/p3-rem-ok",
+                    }],
+                },
+            ):
+                with patch.object(sync_service, "sync_source", wraps=sync_service.sync_source):
+                    fail_res = sync_service.sync_source("jobicy")
+                    ok_res = sync_service.sync_source("remotive")
+            self.assertEqual(fail_res["status"], "failed")
+            self.assertEqual(ok_res["status"], "success")
+            self.assertEqual(ok_res["new"], 1)
+
+            conn = database.get_db()
+            failed_jobicy = dict(conn.execute(
+                "SELECT is_active, lifecycle_status, verification_status, verification_failure_count "
+                "FROM opportunities WHERE external_id = 'p3-repost-new'"
+            ).fetchone())
+            jobicy_src = dict(conn.execute(
+                "SELECT consecutive_failures, last_success_at FROM opportunity_sources WHERE id = 'jobicy'"
+            ).fetchone())
+            conn.close()
+            self.assertEqual(failed_jobicy["is_active"], 1)  # Never closed on transient failure!
+            self.assertEqual(failed_jobicy["lifecycle_status"], "failed_verification")
+            self.assertEqual(failed_jobicy["verification_status"], "failed_verification")
+            self.assertGreaterEqual(jobicy_src["consecutive_failures"], 1)
+
+            # 9: Retry behavior with Retry-After, exponential backoff, and non-retryable 404
+            class MockHTTPResp:
+                def __init__(self, code, data=None, hdrs=None):
+                    self.status_code = code
+                    self._data = data or {}
+                    self.headers = hdrs or {}
+                    self.content = b"{}"
+                def json(self):
+                    return self._data
+
+            seq = [
+                MockHTTPResp(429, hdrs={"Retry-After": "1"}),
+                MockHTTPResp(503),
+                MockHTTPResp(200, data={"ok": True}),
+            ]
+            sleep_calls = []
+            with patch.object(sync_service.requests, "get", side_effect=seq) as mock_get, \
+                 patch.object(sync_service.time, "sleep", side_effect=lambda s: sleep_calls.append(s)):
+                r_ok = sync_service._http_get_with_retry("https://api.example.com/jobs", retries=3, backoff_base=0.5)
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(mock_get.call_count, 3)
+                self.assertEqual(sleep_calls, [1.0, 1.0])  # Retry-After=1.0, then 0.5 * 2^1 = 1.0
+
+            with patch.object(sync_service.requests, "get", return_value=MockHTTPResp(404)) as mock_404, \
+                 patch.object(sync_service.time, "sleep") as mock_sleep_404:
+                with self.assertRaises(sync_service.SourceConnectorError):
+                    sync_service._http_get_with_retry("https://api.example.com/missing", retries=3)
+                self.assertEqual(mock_404.call_count, 1)  # 404 does not retry
+                mock_sleep_404.assert_not_called()
+
+            # 10: Pagination + incremental watermark early stop
+            older_ts = (now - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            page1_payload = MockHTTPResp(200, data={
+                "data": [{
+                    "slug": "p3-arb-page1",
+                    "title": "Backend Intern",
+                    "company_name": "PageCo",
+                    "job_types": ["internship"],
+                    "remote": True,
+                    "location": "India",
+                    "url": "https://www.arbeitnow.com/jobs/p3-arb-page1",
+                    "created_at": recent_iso,
+                }],
+                "links": {"next": "https://www.arbeitnow.com/api/job-board-api?page=2"},
+            })
+            page2_payload = MockHTTPResp(200, data={
+                "data": [{
+                    "slug": "p3-arb-page2",
+                    "title": "Systems Intern",
+                    "company_name": "PageCo",
+                    "job_types": ["internship"],
+                    "remote": True,
+                    "location": "India",
+                    "url": "https://www.arbeitnow.com/jobs/p3-arb-page2",
+                    "created_at": older_ts,
+                }],
+                "links": {"next": None},
+            })
+            with patch.object(sync_service, "_http_get_with_retry", side_effect=[page1_payload, page2_payload]), \
+                 patch.object(sync_service.time, "sleep"):
+                full_fetch = sync_service.fetch_arbeitnow_records(incremental=False, max_pages=3)
+                self.assertEqual(full_fetch["pages_fetched"], 2)
+                self.assertEqual(len(full_fetch["records"]), 2)
+
+            # Reset arbeitnow watermark to recent time -> incremental stop after page 1 of older rows
+            old_page1_payload = MockHTTPResp(200, data={
+                "data": [{
+                    "slug": "p3-arb-old1",
+                    "title": "Older Role",
+                    "company_name": "PageCo",
+                    "job_types": ["internship"],
+                    "remote": True,
+                    "url": "https://www.arbeitnow.com/jobs/p3-arb-old1",
+                    "created_at": older_ts,
+                }],
+                "links": {"next": "https://www.arbeitnow.com/api/job-board-api?page=2"},
+            })
+            with patch.object(sync_service, "_http_get_with_retry", side_effect=[old_page1_payload]) as mock_inc, \
+                 patch.object(sync_service.time, "sleep"):
+                inc_fetch = sync_service.fetch_arbeitnow_records(since_iso=recent_iso, incremental=True, max_pages=3)
+                self.assertEqual(inc_fetch["pages_fetched"], 1)
+                self.assertEqual(mock_inc.call_count, 1)
+
+            # Verify sync_source persists last_cursor, sync_mode, pages_fetched in sync_logs
+            conn = database.get_db()
+            conn.execute("UPDATE opportunity_sources SET last_cursor = NULL, last_success_at = NULL WHERE id = 'arbeitnow'")
+            conn.commit()
+            conn.close()
+            with patch.object(sync_service, "_http_get_with_retry", side_effect=[page1_payload, page2_payload]), \
+                 patch.object(sync_service.time, "sleep"):
+                sync_inc_res = sync_service.sync_source("arbeitnow", incremental=False)
+            self.assertEqual(sync_inc_res["status"], "success")
+            self.assertEqual(sync_inc_res["pages_fetched"], 2)
+            self.assertEqual(sync_inc_res["sync_mode"], "full")
+            conn = database.get_db()
+            arb_log = dict(conn.execute(
+                "SELECT sync_mode, pages_fetched, status FROM sync_logs WHERE source_id = 'arbeitnow' ORDER BY id DESC LIMIT 1"
+            ).fetchone())
+            arb_src = dict(conn.execute(
+                "SELECT last_cursor, consecutive_failures FROM opportunity_sources WHERE id = 'arbeitnow'"
+            ).fetchone())
+            conn.close()
+            self.assertEqual(arb_log["sync_mode"], "full")
+            self.assertEqual(arb_log["pages_fetched"], 2)
+            self.assertEqual(arb_src["consecutive_failures"], 0)
+            self.assertEqual(arb_src["last_cursor"], recent_iso)
+
+            # 14: Database compatibility with Phase 2 recommendation engine
+            prof = {
+                "preferred_roles": ["Python Cloud Engineer", "Backend Developer Intern"],
+                "preferred_domains": ["Cloud Computing", "Backend Development"],
+                "preferred_employment_types": ["Graduate Program", "Internship"],
+                "preferred_work_modes": ["Remote"],
+                "preferred_locations": ["India"],
+                "resume_skills": ["python", "flask", "aws", "sql", "docker"],
+                "experience_level": "Fresher",
+                "graduation_year": 2027,
+            }
+            phase2_recs = recommender.compute_recommendations(prof, limit=20)
+            rec_ext_ids = {r["external_id"] for r in phase2_recs["recommendations"]}
+            self.assertIn("p3-valid-1", rec_ext_ids)
+            self.assertIn("p3-url-lever-1", rec_ext_ids)
+            self.assertNotIn("p3-ashby-vanish", rec_ext_ids)  # Closed excluded
+            self.assertNotIn("p3-repost-old", rec_ext_ids)
+
+            # Failed-verification active opportunity matching profile stays non-closed & tagged eligible_unverified
+            fv_res = recommender.compute_recommendations({
+                "preferred_roles": ["MLOps Intern"],
+                "preferred_domains": ["DevOps", "Software Engineering", "Other"],
+                "preferred_employment_types": ["Internship"],
+                "preferred_locations": ["India"],
+                "resume_skills": ["python"],
+                "experience_level": "Fresher",
+            }, limit=20)
+            fv_by_ext = {r["external_id"]: r for r in fv_res["recommendations"]}
+            self.assertIn("p3-repost-new", fv_by_ext)
+            self.assertEqual(fv_by_ext["p3-repost-new"]["eligibility_status"], "eligible_unverified")
+        finally:
+            conn = database.get_db()
+            conn.execute("DELETE FROM opportunities WHERE external_id LIKE 'p3-%'")
+            if prev_active:
+                ph = ", ".join("?" for _ in prev_active)
+                conn.execute(f"UPDATE opportunities SET is_active = 1 WHERE id IN ({ph})", prev_active)
+            conn.commit()
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -754,7 +754,10 @@ def report_opportunity_route(opp_id):
 @auth.rate_limit("opp_sync", limit=10, window_seconds=60)
 def sync_all_opportunities_route():
     user = auth.get_current_user()
-    result = sync_service.sync_all_sources()
+    payload = request.get_json(silent=True) or {}
+    inc_arg = request.args.get("incremental")
+    incremental = payload.get("incremental", True) if inc_arg is None else (inc_arg != "0" and inc_arg.lower() != "false")
+    result = sync_service.sync_all_sources(incremental=bool(incremental))
     if result.get("status") == "busy":
         return jsonify({"status": "error", "message": result["message"]}), 409
     database.log_audit_event(user["id"], "sync_all", "sync", "all", request.remote_addr)
@@ -768,7 +771,10 @@ def sync_single_opportunity_source_route(source_id):
     if not re.match(r"^[a-z0-9_]{1,50}$", source_id or ""):
         return jsonify({"status": "error", "message": "Invalid source ID format."}), 400
     user = auth.get_current_user()
-    result = sync_service.sync_source(source_id)
+    payload = request.get_json(silent=True) or {}
+    inc_arg = request.args.get("incremental")
+    incremental = payload.get("incremental", True) if inc_arg is None else (inc_arg != "0" and inc_arg.lower() != "false")
+    result = sync_service.sync_source(source_id, incremental=bool(incremental))
     if result.get("status") == "not_found":
         return jsonify({"status": "error", "message": "Unknown source ID."}), 404
     opportunity_aggregator.refresh_freshness_and_expirations()

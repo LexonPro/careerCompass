@@ -104,8 +104,8 @@ flowchart LR
 - **Strict Classification**:
   - **Employment Types**: `Internship`, `Full-time`, `Part-time`, `Contract`, `Freelance`, `Apprenticeship`, `Fellowship`, `Graduate Program`, `Unknown`. Graduate programs, apprenticeships, fellowships, part-time, and contract roles are kept distinct and never coerced into internships or permanent full-time roles; missing labels stay `Unknown`.
   - **Work Modes**: `Remote`, `Hybrid`, `On-site`, `Not specified` — modeled orthogonally to employment type while preserving geographic constraints (e.g., `Remote - India`, `Remote (Worldwide)`).
-  - **Deduplication**: Generates a normalized SHA-256 `dedup_key` across `(normalized_title, company_name, work_mode, location)` so cross-platform listings merge provenance cleanly into `also_seen_on` without merging distinct locations or unrelated roles at the same company.
-  - **Freshness**: Distinguishes `posted_at`, `first_seen_at`, `last_verified_at`, and `last_synced_at`; past-deadline listings mark `is_active = 0` (`expired`) and unverified >7-day listings flag `stale`.
+  - **Deduplication**: Normalizes canonical URLs (stripping `www.`, trailing slashes, and tracking params while retaining job ID params like `gh_jid`), minor title formatting variations (`normalize_title_for_dedup()`), company legal suffixes (`normalize_company_for_dedup()`), and city aliases into a SHA-256 `dedup_key` plus title/company compatibility guards (`are_titles_compatible_for_url_dedup()`). Cross-platform matches and reposted vacancies merge cleanly without collapsing genuinely distinct vacancies, preserving primary `application_url` alongside `also_seen_on` links.
+  - **Lifecycle & Sync Resilience**: Distinguishes five `lifecycle_status` states (`active`, `expired`, `closed`, `unverified`, `failed_verification`) alongside `graduation_years` extraction, paginated incremental connectors with `last_cursor` watermarks, and exponential retry backoff (`Retry-After`-aware) with strict failure isolation that never marks listings closed due to temporary upstream errors.
 
 **All 24 Registered Sources (`opportunity_sources`)**:
 - **Automated Public & Official Company APIs (8)**:
@@ -113,7 +113,7 @@ flowchart LR
   2. `arbeitnow` — Arbeitnow (`https://www.arbeitnow.com`)
   3. `jobicy` — Jobicy (`https://jobicy.com`)
   4. `himalayas` — Himalayas (`https://himalayas.app`)
-  5. `greenhouse` — Official Company Career Pages (Greenhouse) (`stripe`, `databricks`, `gitlab`, `postman`, `groww` by default)
+  5. `greenhouse` — Official Company Career Pages (Greenhouse) (`stripe`, `databricks`, `gitlab`, `groww` by default)
   6. `lever` — Official Company Career Pages (Lever) (`meesho`, `cred`, `paytm`, `palantir`, `zoox` by default)
   7. `ashby` — Official Company Career Pages (Ashby) (`linear`, `ramp` by default)
   8. `unstop` — Unstop (`https://unstop.com`)
@@ -148,6 +148,7 @@ Applied automatically on boot via `database.init_db()`:
 - **Migration `001_discovery_and_applications`**: Creates `users`, `user_profiles`, `opportunity_sources`, `sync_logs`, `applications`, `application_status_history`, `opportunities`, `opportunity_reports`, `audit_logs`, adds `scans.user_id`, migrates any legacy Opportunity Radar records into `applications`, and creates 11 lookup indexes.
 - **Migration `002_add_jobicy_himalayas_update_themuse`**: Seeds `jobicy` and `himalayas` connectors and transitions `themuse` to `external_search_only`.
 - **Migration `003_security_rbac_and_isolation`**: Adds `users.role` (`NOT NULL DEFAULT 'user'`) and `scans.session_token` with index `idx_scans_user_session`.
+- **Migration `004_phase3_aggregation_quality`**: Adds canonical URLs (`canonical_listing_url`, `canonical_application_url`), `graduation_years`, `lifecycle_status`, `missed_sync_count`, `verification_failure_count`, `repost_count`, `last_reposted_at`, source `last_cursor`/`consecutive_failures`, and `sync_logs` pagination/mode columns with idempotent backfill and indexes.
 
 Active SQLite tables (`13` total):
 `users`, `user_profiles`, `scans`, `skills_taxonomy`, `opportunity_sources`, `opportunities`, `opportunity_reports`, `sync_logs`, `applications`, `application_status_history`, `audit_logs`, `schema_migrations`, `sqlite_sequence`.
@@ -250,7 +251,7 @@ cp .env.example .env
 # 3. Initialize / migrate SQLite schema (optional; also runs automatically on boot)
 python database.py
 
-# 4. Run full automated unit, integration, and security suite (15 tests)
+# 4. Run full automated unit, integration, and security suite (16 tests)
 python -m unittest test_app.py -v
 
 # 5. Start the web server (default port 5000, debug off)

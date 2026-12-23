@@ -535,12 +535,24 @@ def escape_like(query: str) -> str:
 
 def _row_to_opportunity_dict(row) -> dict:
     d = dict(row)
-    for jf in ("required_skills", "also_seen_on"):
+    for jf in ("required_skills", "also_seen_on", "graduation_years"):
         try:
             d[jf] = json.loads(d.get(jf) or "[]")
         except Exception:
             d[jf] = []
     d["is_active"] = bool(d.get("is_active", 1))
+    if not d.get("lifecycle_status"):
+        verif = (d.get("verification_status") or "").lower()
+        if not d["is_active"] and verif == "closed":
+            d["lifecycle_status"] = "closed"
+        elif not d["is_active"] or verif == "expired":
+            d["lifecycle_status"] = "expired"
+        elif verif in ("stale", "unverified"):
+            d["lifecycle_status"] = "unverified"
+        elif verif == "failed_verification":
+            d["lifecycle_status"] = "failed_verification"
+        else:
+            d["lifecycle_status"] = "active"
     return d
 
 
@@ -899,9 +911,17 @@ def get_sync_status(include_sensitive: bool = False):
         logs = [dict(r) for r in cursor.fetchall()]
     cursor.execute("SELECT COUNT(*) FROM opportunities WHERE is_active = 1")
     active_total = cursor.fetchone()[0]
+    lifecycle_counts = {st: 0 for st in ("active", "expired", "closed", "unverified", "failed_verification")}
+    try:
+        for row in cursor.execute("SELECT lifecycle_status, COUNT(*) AS cnt FROM opportunities GROUP BY lifecycle_status").fetchall():
+            st_key = (row["lifecycle_status"] or "active").lower()
+            lifecycle_counts[st_key] = lifecycle_counts.get(st_key, 0) + row["cnt"]
+    except Exception:
+        pass
     conn.close()
     return {
         "active_opportunities": active_total,
+        "lifecycle_counts": lifecycle_counts,
         "sources": sources,
         "recent_logs": logs,
     }
