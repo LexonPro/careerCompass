@@ -357,12 +357,15 @@ def analyze_resume():
 
         resume_text = ""
         filename = "pasted_resume.txt"
+        extraction_info = None
 
         if "resume_file" in request.files and request.files["resume_file"].filename != "":
             file = request.files["resume_file"]
-            filename = os.path.basename(file.filename or "uploaded_resume")
+            raw_fname = os.path.basename(file.filename or "uploaded_resume")
+            filename = re.sub(r"[^A-Za-z0-9._\- ]", "_", raw_fname).strip()[:120] or "uploaded_resume"
             try:
-                resume_text = parser_engine.extract_text_from_file(file)
+                extraction_info = parser_engine.inspect_and_extract_file(file)
+                resume_text = extraction_info["text"]
             except ValueError as ve:
                 return jsonify({"status": "error", "message": str(ve)}), 400
         elif raw_text_input:
@@ -373,8 +376,8 @@ def analyze_resume():
         if not resume_text or len(resume_text.strip()) < 30:
             return jsonify({"status": "error", "message": "Could not extract sufficient text from the resume (minimum 30 characters)."}), 400
 
-        # 1. Parse Resume
-        parsed_resume = parser_engine.parse_resume_text(resume_text)
+        # 1. Parse Resume safely (in-memory only, zero disk storage or PII logging)
+        parsed_resume = parser_engine.parse_resume_text(resume_text, extraction_info=extraction_info)
         if user_name != "Student User":
             parsed_resume["candidate_name"] = user_name
 
@@ -410,14 +413,31 @@ def analyze_resume():
                 "word_count": parsed_resume["word_count"],
                 "bullet_count": parsed_resume["bullet_count"],
                 "skills": parsed_resume["skills"],
+                "skill_categories": parsed_resume["skill_categories"],
+                "education": parsed_resume["education"],
+                "degree": parsed_resume["degree"],
+                "college": parsed_resume["college"],
+                "graduation_year": parsed_resume["graduation_year"],
+                "projects": parsed_resume["projects"],
+                "internship_experience": parsed_resume["internship_experience"],
+                "work_experience": parsed_resume["work_experience"],
+                "certifications": parsed_resume["certifications"],
+                "sections_detected": parsed_resume["sections_detected"],
+                "missing_sections": parsed_resume["missing_sections"],
+                "extraction_provenance": parsed_resume["extraction_provenance"],
+                "extraction_diagnostics": parsed_resume["extraction_diagnostics"],
                 "filename": filename
             },
             "target_role": target_role,
             "role_description": taxonomy["description"],
             "ats_score": evaluation["ats_score"],
             "readiness_score": evaluation["readiness_score"],
+            "job_compatibility_score": evaluation["job_compatibility_score"],
+            "resume_quality_score": evaluation["resume_quality_score"],
             "ml_prediction": evaluation.get("ml_prediction", {}),
             "scorecard": evaluation["scorecard"],
+            "score_breakdown": evaluation["score_breakdown"],
+            "score_methodology": evaluation["score_methodology"],
             "skill_gap": evaluation["skill_gap"],
             "custom_jd_analysis": evaluation.get("custom_jd_analysis", {"has_custom_jd": False, "matched_skills": [], "missing_skills": []}),
             "enhancements": evaluation["enhancements"],
@@ -442,8 +462,6 @@ def analyze_resume():
             readiness_score=evaluation["readiness_score"],
             details={
                 "candidate_name": parsed_resume["candidate_name"],
-                "email": parsed_resume["email"],
-                "phone": parsed_resume["phone"],
                 "word_count": parsed_resume["word_count"],
                 "skills_count": len(parsed_resume["skills"]),
                 "skills": parsed_resume["skills"],
@@ -459,7 +477,7 @@ def analyze_resume():
         return jsonify(response_data)
 
     except Exception as e:
-        app.logger.error("Error analyzing resume: %s", e, exc_info=True)
+        app.logger.error("Error analyzing resume (%s)", type(e).__name__)
         return jsonify({"status": "error", "message": "Unable to process resume at this time."}), 500
 
 

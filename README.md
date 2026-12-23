@@ -162,14 +162,9 @@ Open your browser and navigate to `http://127.0.0.1:5000` (`FLASK_DEBUG=0` by de
 
 ---
 
-## 👥 Student Team & Guide
+## 👤 Author
 
-* **Project Guide**: Ms. Shweta Kushwaha (Dept. of Data Science)
-* **Student Team**:
-  - Shikhar Maurya
-  - Shivansh Rai
-  - Shivansh Gupta
-  - Shivharsh Tiwari
+* **Developer**: Shikhar Maurya (Individual Project)
 
 ---
 

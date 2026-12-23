@@ -3,8 +3,7 @@
 > **Project**: Career Compass — AI-Powered Career Guidance, Resume Audit, Live Opportunity Discovery & Application Tracker  
 > **Program**: B.Tech Computer Science & Engineering (Data Science), 2026 Batch  
 > **Institution**: G. L. Bajaj Institute of Technology & Management, Greater Noida  
-> **Project Guide**: Ms. Shweta Kushwaha  
-> **Student Team**: Shikhar Maurya, Shivansh Rai, Shivansh Gupta, Shivharsh Tiwari  
+> **Author**: Shikhar Maurya (Individual Project)  
 
 ---
 
@@ -78,7 +77,7 @@ flowchart LR
   - `.docx`: requires `PK` archive header and inspects `zipfile.ZipFile` entries (`<= 500` entries, total uncompressed size `<= 25 MB`) before passing to `python-docx`.
   - `.txt`: rejects binary files containing null bytes (`\x00`) in the leading 8 KB.
   - Extracted text is capped at `120,000` characters.
-- **Extraction**: Extracts candidate name (leading header heuristics + `spaCy` `PERSON` NER fallback), email, non-capturing international/Indian phone patterns, LinkedIn/GitHub handles, action verbs, quantifiable metric tokens (excluding calendar years/contact info), bullet count, and canonical technical skills mapped via `SKILL_VOCABULARY` + `SKILL_ALIASES` (e.g., `sklearn` → `scikit-learn`, `k8s` → `kubernetes`, boundary-safe handling for `c++`, `c#`, `c`, `node.js`, `ci/cd`).
+- **Extraction**: Extracts candidate name (leading header heuristics + `spaCy` `PERSON` NER fallback), email, phone, LinkedIn/GitHub handles, section segmentation (`summary`, `education`, `experience`, `internships`, `projects`, `skills`, `certifications`), explicit `degree`/`college`/`graduation_year`, categorized normalized skills (`programming_languages`, `frameworks`, `databases_cloud`, `tools`, `concepts_and_data`), weak action phrases, repeated bullets, metrics count, and layout-aware multi-column PDF blocks + DOCX header/footer text while detecting scanned/image-only PDFs with an explicit OCR limitation warning.
 
 ### 4.2 ATS Scoring, Custom JD Alignment & ML Role Classifier (`ats_engine.py`, `models/`)
 - **ML Role Classifier**: Trained on [`data/kaggle_resume_dataset.csv`](file:///home/lexon/Project/careerCompass/data/kaggle_resume_dataset.csv) (`60` curated samples, `1,723` features, `91.67%` validation accuracy per [`models/training_summary.json`](file:///home/lexon/Project/careerCompass/models/training_summary.json)) across 6 target categories:
@@ -89,16 +88,11 @@ flowchart LR
   - `Full Stack Developer`
   - `Software Development Engineer (SDE)`
 - **Hybrid TF-IDF Similarity**: Combines global model vectorizer similarity (`0.6`) and pairwise n-gram TF-IDF similarity (`0.4`) against target role descriptions and optional custom job descriptions.
-- **ATS Score Formula**:
-  - Without custom JD: `(core_coverage * 0.52) + (optional_coverage * 0.13) + (tfidf_sim * 0.35)`
-  - With custom JD: `(core_coverage * 0.42) + (jd_coverage * 0.23) + (optional_coverage * 0.05) + (tfidf_sim * 0.30)`
-  - Calibrated and bounded to `[25.0, 98.0]` (`round(min(max(raw * 100 * 1.25, 25.0), 98.0), 1)`).
-- **Readiness Scorecard Formula**:
-  - `technical_alignment`: `(core_coverage * 0.85) + (optional_coverage * 0.15)` (or `core_coverage` if no optional skills)
-  - `ats_readability`: equal to `ats_score`
-  - `impact_metrics`: `max(min(action_verb_count * 12 + metrics_count * 15, 100.0), 40.0)`
-  - `structure_formatting`: word-count bands (`95.0` for `350–750` words; `80.0` for `751–1100`; `75.0` for `200–349`; `55.0` otherwise)
-  - `readiness_score = 0.40 * technical_alignment + 0.30 * ats_readability + 0.15 * impact_metrics + 0.15 * structure_formatting`
+- **Transparent Uninflated Scoring (0–100, zero arbitrary multipliers or artificial floors)**:
+  - **Components (`score_breakdown`)**: `technical_skill_alignment` (`0.80 * core + 0.20 * optional`), `job_description_relevance` (custom JD skill coverage + normalized TF-IDF cosine similarity), `resume_structure` (contact info `0–35`, essential sections `0–50`, word-count balance `0–15`), `project_and_experience_relevance` (projects/experience depth `0–35`, relevant evidenced skills `0–25`, metrics `0–25`, strong action verbs `0–15`), `readability_and_formatting` (bullets `0–40`, active vs weak verbs `0–30`, non-repetition `0–30`), and `important_missing_information`.
+  - **Job Compatibility Score (`ats_score`)**: `0.38 * jd_relevance + 0.32 * technical_alignment + 0.20 * project_exp + 0.10 * structure` (with custom JD), or `0.45 * technical_alignment + 0.25 * role_relevance + 0.20 * project_exp + 0.10 * structure`.
+  - **Resume Quality Score (`readiness_score`)**: `0.30 * technical_alignment + 0.25 * project_exp + 0.25 * structure + 0.20 * readability_formatting`.
+  - Tagged explicitly as an automated heuristic benchmark (`score_methodology.disclaimer`) rather than an actual employer ATS outcome.
 
 ### 4.3 Opportunity Discovery, Normalization & Source Registry (`opportunity_aggregator.py`, `sync_service.py`)
 - **Strict Classification**:
@@ -251,7 +245,7 @@ cp .env.example .env
 # 3. Initialize / migrate SQLite schema (optional; also runs automatically on boot)
 python database.py
 
-# 4. Run full automated unit, integration, and security suite (16 tests)
+# 4. Run full automated unit, integration, and security suite (17 tests)
 python -m unittest test_app.py -v
 
 # 5. Start the web server (default port 5000, debug off)

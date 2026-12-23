@@ -69,7 +69,7 @@ graph TD;
 
 ## ⚙️ 5. Implementation Strategy (How it works in the code)
 
-If you need to explain how the codebase is structured and implemented to your professors or team, here is the breakdown of the major components:
+If you need to explain how the codebase is structured and implemented, here is the breakdown of the major components:
 
 ### 1. The Web Server (`app.py`)
 This is the entry point of the application. It initializes the Flask app, sets up the SQLite database connection, and defines the routes (e.g., `/`, `/upload`, `/chat`). It acts as the orchestrator, taking user requests and calling the appropriate internal engines.

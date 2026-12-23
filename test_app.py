@@ -1811,6 +1811,190 @@ class CareerCompassFullTestSuite(unittest.TestCase):
             conn.commit()
             conn.close()
 
+    def test_17_phase4_resume_intelligence_and_ats(self):
+        """Verify Phase 4 document parsing, structured extraction, uninflated ATS scoring, and isolation."""
+        import docx as python_docx
+        import pymupdf
+        import werkzeug.datastructures
+
+        def make_pdf_bytes(pages_blocks: list[list[tuple[float, float, str]]]) -> bytes:
+            pdf = pymupdf.open()
+            for blocks in pages_blocks:
+                page = pdf.new_page()
+                for x, y, text in blocks:
+                    page.insert_text((x, y), text)
+            data = pdf.tobytes()
+            pdf.close()
+            return data
+
+        # 1. Valid multi-column & structured PDF via /api/analyze
+        two_col_pdf = make_pdf_bytes([[
+            (50, 50, "Aarav Sharma\naarav.sharma@example.com | +91 9876543210\ngithub.com/aarav | linkedin.com/in/aarav"),
+            (50, 120, "EDUCATION\nB.Tech Computer Science\nNIT Trichy (2022 - 2026) 8.9 CGPA"),
+            (50, 210, "SKILLS\nPython, sklearn, k8s, Postgres, ReactJS, Docker"),
+            (320, 120, "INTERNSHIPS\nBackend Intern at FinEdge\n- Built Flask REST APIs with Redis cutting latency by 45%"),
+            (320, 210, "PROJECTS\nStreamFlow Pipeline\n- Engineered Kafka & Spark ETL across 200,000 events/day"),
+            (320, 300, "CERTIFICATIONS\n- AWS Certified Cloud Practitioner"),
+        ]])
+        client_a = app.test_client()
+        self._register_and_login(client_a, "phase4_a@example.com", "Aarav Sharma")
+        res_pdf = client_a.post(
+            "/api/analyze",
+            data={
+                "target_role": "Data Engineer",
+                "custom_jd": "Seeking Python, SQL, Spark, Kafka, Docker experience.",
+                "resume_file": (io.BytesIO(two_col_pdf), "aarav_resume.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res_pdf.status_code, 200)
+        d_pdf = json.loads(res_pdf.data)
+        cand = d_pdf["candidate"]
+        self.assertEqual(cand["name"], "Aarav Sharma")
+        self.assertEqual(cand["email"], "aarav.sharma@example.com")
+        self.assertEqual(cand["graduation_year"], 2026)
+        self.assertIn("B.Tech", cand["degree"] or "")
+        self.assertIn("NIT Trichy", cand["college"] or "")
+
+        # 10 & 11: Skill normalization, zero duplicates, categorized cleanly
+        self.assertIn("scikit-learn", cand["skills"])
+        self.assertIn("kubernetes", cand["skills"])
+        self.assertIn("postgresql", cand["skills"])
+        self.assertIn("react", cand["skills"])
+        self.assertEqual(len(cand["skills"]), len(set(cand["skills"])))
+        self.assertIn("python", cand["skill_categories"]["programming_languages"])
+        self.assertIn("kubernetes", cand["skill_categories"]["tools"])
+
+        # 12 & 13: Projects, Internship/Work Experience & Certifications separated cleanly
+        self.assertGreaterEqual(len(cand["projects"]), 1)
+        self.assertGreaterEqual(len(cand["internship_experience"]), 1)
+        self.assertIn("AWS Certified Cloud Practitioner", cand["certifications"][0])
+        self.assertTrue(cand["extraction_diagnostics"]["has_multicolumn_layout"])
+
+        # 15 & 16: Transparent scoring, methodology, component breakdown & uninflated comparisons
+        self.assertIn("job_compatibility_score", d_pdf)
+        self.assertIn("resume_quality_score", d_pdf)
+        self.assertIn("score_breakdown", d_pdf)
+        self.assertIn("score_methodology", d_pdf)
+        self.assertIn("not an actual employer ats", d_pdf["score_methodology"]["disclaimer"].lower())
+        for comp in (
+            "technical_skill_alignment",
+            "job_description_relevance",
+            "resume_structure",
+            "project_and_experience_relevance",
+            "readability_and_formatting",
+            "important_missing_information",
+        ):
+            self.assertIn(comp, d_pdf["score_breakdown"])
+
+        # 2. Valid DOCX with header contact info, education, work experience & tables
+        doc = python_docx.Document()
+        doc.sections[0].header.paragraphs[0].text = "Neha Kapoor | neha.kapoor@example.com | +91 9123456780"
+        doc.add_paragraph("EDUCATION")
+        doc.add_paragraph("M.Tech Data Science - IIT Delhi (Class of 2027)")
+        doc.add_paragraph("EXPERIENCE")
+        doc.add_paragraph("Software Engineer at CloudScale\n- Implemented FastAPI services handling 50k requests/sec.")
+        tbl = doc.add_table(rows=1, cols=2)
+        tbl.cell(0, 0).text = "SKILLS"
+        tbl.cell(0, 1).text = "Python, SQL, Airflow, Spark, PostgreSQL, Docker"
+        docx_buf = io.BytesIO()
+        doc.save(docx_buf)
+        docx_buf.seek(0)
+        fs_docx = werkzeug.datastructures.FileStorage(stream=docx_buf, filename="neha.docx")
+        ext_docx = parser_engine.inspect_and_extract_file(fs_docx)
+        parsed_docx = parser_engine.parse_resume_text(ext_docx["text"], extraction_info=ext_docx)
+        self.assertEqual(parsed_docx["email"], "neha.kapoor@example.com")
+        self.assertEqual(parsed_docx["graduation_year"], 2027)
+        self.assertGreaterEqual(len(parsed_docx["work_experience"]), 1)
+        self.assertIn("airflow", parsed_docx["skills"])
+
+        # 3 & 4: Empty PDF and corrupted PDF rejected cleanly (400 / ValueError)
+        blank_pdf = make_pdf_bytes([[(50, 50, "   ")]])
+        self.assertEqual(
+            client_a.post("/api/analyze", data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(blank_pdf), "empty.pdf")}, content_type="multipart/form-data").status_code,
+            400,
+        )
+        self.assertEqual(
+            client_a.post("/api/analyze", data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"%PDF-corrupted-body"), "bad.pdf")}, content_type="multipart/form-data").status_code,
+            400,
+        )
+
+        # 5 & 17: Corrupted DOCX, bad extension, null-byte text file rejected cleanly
+        self.assertEqual(
+            client_a.post("/api/analyze", data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"PK\x03\x04corruptzip"), "bad.docx")}, content_type="multipart/form-data").status_code,
+            400,
+        )
+        self.assertEqual(
+            client_a.post("/api/analyze", data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"MZbinary"), "malware.exe")}, content_type="multipart/form-data").status_code,
+            400,
+        )
+        self.assertEqual(
+            client_a.post("/api/analyze", data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"hello\x00world"), "bad.txt")}, content_type="multipart/form-data").status_code,
+            400,
+        )
+
+        # 6. Multi-page PDF extracts all pages cleanly
+        multi_pdf = make_pdf_bytes([
+            [(50, 60, "Rohan Das\nrohan@example.com\nSUMMARY\nDistributed backend builder.")],
+            [(50, 60, "PROJECTS\nQuery Engine\n- Built C++ & SQL engine improving throughput 3x.")],
+            [(50, 60, "EDUCATION\nB.E. Computer Engineering, BITS Pilani, Graduating 2026\nSKILLS\nC++, SQL, Linux")],
+        ])
+        fs_multi = werkzeug.datastructures.FileStorage(stream=io.BytesIO(multi_pdf), filename="rohan.pdf")
+        ext_multi = parser_engine.inspect_and_extract_file(fs_multi)
+        self.assertEqual(ext_multi["page_count"], 3)
+        parsed_multi = parser_engine.parse_resume_text(ext_multi["text"], extraction_info=ext_multi)
+        self.assertEqual(parsed_multi["graduation_year"], 2026)
+        self.assertIn("c++", parsed_multi["skills"])
+
+        # 14. Scanned image-only PDF detection (raises explicit OCR limitation error, not empty 200)
+        scanned_doc = pymupdf.open()
+        scanned_page = scanned_doc.new_page()
+        # Embed a valid 2x2 PNG image with zero text layer
+        import zlib, struct
+        def _tiny_png():
+            def chunk(t, d):
+                return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+            raw = b"\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00\x00\xff\x00\x00"
+            ihdr = struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(b"\x00\xff\x00\x00\xff\x00\x00\x00\xff\x00\x00\xff\x00\x00")) + chunk(b"IEND", b"")
+        scanned_page.insert_image(pymupdf.Rect(50, 50, 200, 200), stream=_tiny_png())
+        scanned_bytes = scanned_doc.tobytes()
+        scanned_doc.close()
+        scan_pdf_resp = client_a.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(scanned_bytes), "scanned.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(scan_pdf_resp.status_code, 400)
+        self.assertIn("scanned", json.loads(scan_pdf_resp.data)["message"].lower())
+
+        # 7, 8, 15, 16: Missing contact, missing education, uninflated low score without 25.0/40.0 fake floors
+        weak_text = "I worked on some team tasks and helped with office documentation across folders. Duplicate tasks everywhere."
+        parsed_weak = parser_engine.parse_resume_text(weak_text)
+        self.assertEqual(parsed_weak["email"], "Not found")
+        self.assertEqual(parsed_weak["phone"], "Not found")
+        self.assertFalse(parsed_weak["education"]["has_education"])
+        self.assertIsNone(parsed_weak["graduation_year"])
+        self.assertTrue(any("worked on" in w for w in parsed_weak["weak_verbs"]))
+
+        tax = database.get_role_taxonomy("Data Engineer")
+        eval_weak = ats_engine.evaluate_resume_ats(parsed_weak, tax, "Looking for Python Airflow dbt Snowflake Kafka")
+        self.assertLess(eval_weak["ats_score"], 25.0)  # Old 25.0 floor removed!
+        self.assertLess(eval_weak["scorecard"]["impact_metrics"], 40.0)  # Old 40.0 floor removed!
+        self.assertGreater(len(eval_weak["score_breakdown"]["important_missing_information"]), 0)
+        self.assertTrue(any("education" in e.lower() for e in eval_weak["enhancements"]))
+
+        # Duplicate skills check even with multiple variants
+        dup_skills = parser_engine.extract_skills("Python PYTHON Apache Spark spark sklearn scikit-learn Postgres PostgreSQL")
+        self.assertEqual(dup_skills, ["postgresql", "python", "scikit-learn", "spark"])
+
+        # 18. User isolation: User B cannot inspect User A's uploaded resume scan & extracted PII
+        client_b = app.test_client()
+        self._register_and_login(client_b, "phase4_b@example.com", "Other Candidate")
+        scan_id_a = d_pdf["scan_id"]
+        self.assertEqual(client_b.get(f"/api/history/{scan_id_a}").status_code, 404)
+        self.assertEqual(client_b.delete(f"/api/history/{scan_id_a}").status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
