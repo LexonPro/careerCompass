@@ -199,12 +199,14 @@ def classify_domain(title: str, tags: list = None, description: str = "") -> str
 
 def normalize_experience(raw_exp: str = "", title: str = "", description: str = "") -> tuple[str, float | None, float | None]:
     combined = f"{raw_exp} {title}".lower()
+    desc_window = f"{raw_exp} {(description or '')[:2500]}".lower()
+
     if any(k in combined for k in ("fresher", "entry level", "entry-level", "junior", "intern", "graduate", "no experience")):
         if "intern" in combined or "fresher" in combined or "no experience" in combined:
             return "Fresher", 0.0, 1.0
         return "0-1 years", 0.0, 1.0
 
-    m = re.search(r"(\d+)\s*[-–to]+\s*(\d+)\s*\+?\s*(?:years|yrs)", f"{raw_exp} {(description or '')[:800]}".lower())
+    m = re.search(r"(\d+)\s*[-–to]+\s*(\d+)\s*\+?\s*(?:years|yrs)", desc_window)
     if m:
         lo, hi = float(m.group(1)), float(m.group(2))
         if hi <= 1:
@@ -215,7 +217,7 @@ def normalize_experience(raw_exp: str = "", title: str = "", description: str = 
             return "2-3 years", lo, hi
         return "3+ years", lo, hi
 
-    m_single = re.search(r"(\d+)\s*\+?\s*(?:years|yrs)\s*(?:of\s*)?(?:experience|exp)?", f"{raw_exp} {(description or '')[:800]}".lower())
+    m_single = re.search(r"(\d+)\s*\+?\s*(?:years|yrs)\s*(?:of\s*)?(?:experience|exp)?", desc_window)
     if m_single:
         yrs = float(m_single.group(1))
         if yrs == 0:
@@ -229,6 +231,58 @@ def normalize_experience(raw_exp: str = "", title: str = "", description: str = 
         return "3+ years", yrs, None
 
     return "Not specified", None, None
+
+
+def extract_graduation_years(title: str = "", description: str = "") -> list[int]:
+    """
+    Extracts explicit graduation / batch year requirements from listing text.
+    Returns [] when unknown/unspecified so missing requirements are never fabricated.
+    """
+    text = f"{title or ''} \n {description or ''}"
+    found = set()
+    patterns = (
+        r"(?:class of|batch of|graduating(?:\s+in)?|graduates?(?:\s+of)?|pass[\s-]?out(?:\s+year|\s+batch)?|passing\s+year|eligible\s+batch(?:es)?)\s*[:\-]?\s*((?:202\d|203\d)(?:\s*(?:,|/|&|\bor\b|\band\b|-|to)\s*(?:202\d|203\d))*)",
+        r"((?:202\d|203\d)(?:\s*(?:,|/|&|\bor\b|\band\b)\s*(?:202\d|203\d))*)\s*(?:batch|graduates?|passing\s+out|pass[\s-]?outs?)\b",
+        r"(?:b\.?\s*tech|b\.?\s*e\.?|mca|m\.?\s*tech)[^.\n]{0,40}\b(202\d|203\d)\b",
+    )
+    for pat in patterns:
+        for m in re.finditer(pat, text, re.IGNORECASE):
+            for y_str in re.findall(r"\b(20[23]\d)\b", m.group(1)):
+                yr = int(y_str)
+                if 2020 <= yr <= 2035:
+                    found.add(yr)
+    return sorted(found)
+
+
+def split_required_and_preferred_skills(description: str = "", all_skills: list = None) -> tuple[list[str], list[str]]:
+    """
+    Separates skills appearing exclusively in a 'Preferred / Nice to have / Bonus' section
+    from required skills when section headings exist in the job description.
+    """
+    skills_list = sorted({str(s).lower().strip() for s in (all_skills or []) if str(s).strip()})
+    if not skills_list or not description:
+        return skills_list, []
+
+    pref_match = re.search(
+        r"(?:(?:^|\n)\s*(?:preferred(?:\s+(?:skills|qualifications|requirements|experience))?|nice\s+to\s+have|good\s+to\s+have|bonus(?:\s+(?:skills|points))?|optional\s+skills)\s*[:\-]?|(?:[.;]\s+)(?:preferred(?:\s+(?:skills|qualifications|requirements|experience))?|nice\s+to\s+have|good\s+to\s+have|bonus(?:\s+(?:skills|points))?|optional\s+skills)\s*:)\s*(.+)",
+        description,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if not pref_match:
+        return skills_list, []
+
+    split_idx = pref_match.start()
+    req_section = description[:split_idx]
+    pref_section = pref_match.group(1)[:2000]
+
+    req_extracted = set(parser_engine.extract_skills(req_section))
+    pref_extracted = set(parser_engine.extract_skills(pref_section))
+
+    preferred = sorted(s for s in pref_extracted if s in skills_list and s not in req_extracted)
+    if not preferred:
+        return skills_list, []
+    required = sorted(s for s in skills_list if s not in preferred)
+    return required, preferred
 
 
 def normalize_compensation(

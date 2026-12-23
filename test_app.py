@@ -832,6 +832,464 @@ class CareerCompassFullTestSuite(unittest.TestCase):
         self.assertEqual(auth_x.delete(f"/api/history/{own_scan_id}").status_code, 200)
         self.assertEqual(auth_x.get(f"/api/history/{own_scan_id}").status_code, 404)
 
+    def test_15_phase2_recommendation_engine(self):
+        """Verify Phase 2 eligibility filtering, calibrated scoring, dedup, pagination, and explanations."""
+        import recommender
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        recent_iso = now.strftime("%Y-%m-%d")
+        old_iso = (now - timedelta(days=14)).strftime("%Y-%m-%d")
+        future_deadline = (now + timedelta(days=20)).strftime("%Y-%m-%d")
+        expired_deadline = (now - timedelta(days=2)).strftime("%Y-%m-%d")
+
+        conn = database.get_db()
+        previously_active = [
+            row["id"]
+            for row in conn.execute("SELECT id FROM opportunities WHERE is_active = 1").fetchall()
+        ]
+        conn.execute("UPDATE opportunities SET is_active = 0")
+        conn.commit()
+
+        tag_to_id = {}
+
+        def insert_opp(**kwargs):
+            key = kwargs["key"]
+            title = kwargs["title"]
+            exp_req = kwargs.get("experience_required", "Fresher")
+            exp_min = kwargs.get("experience_min_years")
+            exp_max = kwargs.get("experience_max_years")
+            if exp_min is None and exp_req == "Fresher":
+                exp_min, exp_max = 0.0, 1.0
+            elif exp_min is None and exp_req == "1-2 years":
+                exp_min, exp_max = 1.0, 2.0
+            elif exp_min is None and exp_req == "3+ years":
+                exp_min, exp_max = 3.0, None
+            cur = conn.execute(
+                """
+                INSERT INTO opportunities (
+                    external_id, dedup_key, title, normalized_title, company_name,
+                    description, responsibilities, employment_type, work_mode, location,
+                    geo_eligibility, domain, required_skills, experience_required,
+                    experience_min_years, experience_max_years, source_id, source_name,
+                    original_listing_url, application_url, posted_at, deadline,
+                    first_seen_at, last_verified_at, last_synced_at,
+                    is_active, verification_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    key,
+                    kwargs.get("dedup_key", f"dk-{key}"),
+                    title,
+                    title.lower(),
+                    kwargs.get("company_name", "TestCorp"),
+                    kwargs.get("description", ""),
+                    kwargs.get("responsibilities", ""),
+                    kwargs.get("employment_type", "Internship"),
+                    kwargs.get("work_mode", "Remote"),
+                    kwargs.get("location", "India"),
+                    kwargs.get("geo_eligibility", ""),
+                    kwargs.get("domain", "Backend Development"),
+                    kwargs.get("required_skills", "[]"),
+                    exp_req,
+                    exp_min,
+                    exp_max,
+                    kwargs.get("source_id", "remotive"),
+                    kwargs.get("source_name", "Remotive"),
+                    kwargs.get("original_listing_url", f"https://example.com/jobs/{key}"),
+                    kwargs.get("application_url", f"https://example.com/apply/{key}"),
+                    kwargs.get("posted_at", recent_iso),
+                    kwargs.get("deadline"),
+                    now.isoformat(),
+                    now.isoformat(),
+                    now.isoformat(),
+                    kwargs.get("is_active", 1),
+                    kwargs.get("verification_status", "verified"),
+                ),
+            )
+            tag_to_id[key] = cur.lastrowid
+            return cur.lastrowid
+
+        try:
+            # 1 & 2: Strong role match vs weak role match & no single generic-word inflation
+            strong_role = recommender._score_role_match(
+                ["Backend Developer"], "Backend Developer Intern", "Backend Development"
+            )
+            self.assertEqual(strong_role[1], "strong")
+            self.assertGreaterEqual(strong_role[0], 18.0)
+
+            generic_only = recommender._score_role_match(
+                ["Backend Developer"], "Cloud Operations Developer", "Cloud Computing"
+            )
+            self.assertEqual(generic_only[0], 0.0)
+            self.assertEqual(generic_only[1], "none")
+
+            weak_role = recommender._score_role_match(
+                ["Machine Learning Engineer"], "Machine Learning Analyst", "Data Analytics"
+            )
+            self.assertEqual(weak_role[1], "weak")
+            self.assertLess(weak_role[0], strong_role[0])
+
+            # Seed controlled fixtures
+            insert_opp(
+                key="p2-strong-role",
+                title="Backend Developer Intern",
+                company_name="NovaStack",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description=(
+                    "Required skills: Python, Flask, SQL, Docker. "
+                    "Good to have: Redis. Eligible batch: 2027."
+                ),
+                required_skills=json.dumps(["python", "flask", "sql", "docker", "redis"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-skill-gap",
+                title="Python Backend Intern",
+                company_name="GapStack",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description=(
+                    "Required skills: Python, Flask, Kubernetes, GraphQL. "
+                    "Preferred: Docker, Redis. Class of 2027."
+                ),
+                required_skills=json.dumps(
+                    ["python", "flask", "kubernetes", "graphql", "docker", "redis"]
+                ),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-grad-mismatch",
+                title="Backend Developer Intern (2025 Batch)",
+                company_name="BatchCo",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="Strictly for 2025 batch passouts. Python, Flask, SQL.",
+                required_skills=json.dumps(["python", "flask", "sql"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-grad-unknown",
+                title="Flask Backend Intern",
+                company_name="OpenGradCo",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="Build Flask REST APIs with Python, SQL, and Docker.",
+                required_skills=json.dumps(["python", "flask", "sql", "docker"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-exp-mismatch",
+                title="Senior Backend Engineer",
+                company_name="SeniorCo",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="3+ years",
+                description="Minimum 4+ years experience in Python, Flask, SQL.",
+                required_skills=json.dumps(["python", "flask", "sql"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-fulltime-role",
+                title="Backend Software Engineer",
+                company_name="ScaleSoft",
+                employment_type="Full-time",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="1-2 years",
+                description="Full-time Python, Flask, SQL, Docker role.",
+                required_skills=json.dumps(["python", "flask", "sql", "docker"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-remote-us",
+                title="Backend Developer Intern",
+                company_name="USRemoteCo",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="Remote (US Only)",
+                geo_eligibility="US Only",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="Remote internship. Must be authorized to work in the United States.",
+                required_skills=json.dumps(["python", "flask", "sql", "docker"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-onsite-blr",
+                title="Backend Developer Intern",
+                company_name="BlrTech",
+                employment_type="Internship",
+                work_mode="On-site",
+                location="Bengaluru, Karnataka, India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="On-site internship in Bengaluru. Python, Flask, SQL, Docker.",
+                required_skills=json.dumps(["python", "flask", "sql", "docker"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-onsite-mumbai",
+                title="Backend Developer Intern",
+                company_name="MumbaiTech",
+                employment_type="Internship",
+                work_mode="On-site",
+                location="Mumbai",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="On-site internship in Mumbai. Python, Flask, SQL, Docker.",
+                required_skills=json.dumps(["python", "flask", "sql", "docker"]),
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-expired",
+                title="Backend Developer Intern",
+                company_name="ExpiredCo",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="Python, Flask, SQL, Docker. Batch 2027.",
+                required_skills=json.dumps(["python", "flask", "sql", "docker"]),
+                posted_at=recent_iso,
+                deadline=expired_deadline,
+            )
+            # 12: Duplicate opportunity across two sources
+            insert_opp(
+                key="p2-dup-1",
+                title="API Developer Intern",
+                company_name="AcmeCloud",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="Python, Flask, SQL. Batch 2027.",
+                required_skills=json.dumps(["python", "flask", "sql"]),
+                source_id="remotive",
+                source_name="Remotive",
+                dedup_key="acmecloud|api developer intern|internship",
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+            insert_opp(
+                key="p2-dup-2",
+                title="API Developer Intern",
+                company_name="AcmeCloud",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="Python, Flask, SQL. Batch 2027.",
+                required_skills=json.dumps(["python", "flask", "sql"]),
+                source_id="himalayas",
+                source_name="Himalayas",
+                dedup_key="acmecloud|api developer intern|internship",
+                posted_at=recent_iso,
+                deadline=future_deadline,
+            )
+
+            # 13: Older relevant opportunity buried beyond 220 newer rows
+            for idx in range(225):
+                insert_opp(
+                    key=f"p2-filler-{idx:03d}",
+                    title=f"Visual Designer #{idx}",
+                    company_name=f"DesignCo{idx}",
+                    employment_type="Internship",
+                    work_mode="Remote",
+                    location="India",
+                    domain="UI/UX Design",
+                    experience_required="Fresher",
+                    description="Figma, prototyping, typography, wireframes.",
+                    required_skills=json.dumps(["figma"]),
+                    posted_at=recent_iso,
+                    deadline=future_deadline,
+                )
+            insert_opp(
+                key="p2-older-relevant",
+                title="Backend Engineer Intern",
+                company_name="DeepArchive",
+                employment_type="Internship",
+                work_mode="Remote",
+                location="India",
+                domain="Backend Development",
+                experience_required="Fresher",
+                description="Python, Flask, SQL, Docker backend work. Batch 2027.",
+                required_skills=json.dumps(["python", "flask", "sql", "docker"]),
+                posted_at=old_iso,
+                deadline=future_deadline,
+            )
+            conn.commit()
+
+            intern_profile = {
+                "preferred_roles": ["Backend Developer"],
+                "preferred_domains": ["Backend Development"],
+                "preferred_employment_types": ["Internship"],
+                "preferred_work_modes": ["Remote"],
+                "preferred_locations": ["India"],
+                "resume_skills": ["python", "flask", "sql", "docker"],
+                "experience_level": "Fresher",
+                "graduation_year": 2027,
+            }
+            res = recommender.compute_recommendations(intern_profile, limit=25)
+            recs = res["recommendations"]
+            rec_ids = [r["id"] for r in recs]
+            by_id = {r["id"]: r for r in recs}
+
+            # 3: Matching & missing required skills (preferred-only skills not flagged as missing required)
+            self.assertIn(tag_to_id["p2-strong-role"], rec_ids)
+            self.assertIn(tag_to_id["p2-skill-gap"], rec_ids)
+            self.assertGreater(
+                by_id[tag_to_id["p2-strong-role"]]["match_score"],
+                by_id[tag_to_id["p2-skill-gap"]]["match_score"],
+            )
+            gap_rec = by_id[tag_to_id["p2-skill-gap"]]
+            self.assertIn("python", gap_rec["matching_skills"])
+            self.assertIn("flask", gap_rec["matching_skills"])
+            self.assertIn("docker", gap_rec["matching_skills"])
+            self.assertIn("kubernetes", gap_rec["missing_required_skills"])
+            self.assertIn("graphql", gap_rec["missing_required_skills"])
+            self.assertNotIn("redis", gap_rec["missing_required_skills"])
+
+            # 4 & 5: Graduation-year mismatch excluded; unknown graduation year retained as unverified
+            self.assertNotIn(tag_to_id["p2-grad-mismatch"], rec_ids)
+            self.assertIn(tag_to_id["p2-grad-unknown"], rec_ids)
+            self.assertEqual(
+                by_id[tag_to_id["p2-grad-unknown"]]["eligibility_status"],
+                "eligible_unverified",
+            )
+
+            # 6: Experience mismatch excluded
+            self.assertNotIn(tag_to_id["p2-exp-mismatch"], rec_ids)
+
+            # 7: Internship preference excludes full-time
+            self.assertNotIn(tag_to_id["p2-fulltime-role"], rec_ids)
+
+            # 9: Remote preference excludes On-site and US-only Remote
+            self.assertNotIn(tag_to_id["p2-onsite-blr"], rec_ids)
+            self.assertNotIn(tag_to_id["p2-remote-us"], rec_ids)
+
+            # 11: Expired opportunity excluded
+            self.assertNotIn(tag_to_id["p2-expired"], rec_ids)
+
+            # 12: Duplicate opportunity deduplicated to a single recommendation
+            dup_hits = [
+                rid for rid in rec_ids if rid in (tag_to_id["p2-dup-1"], tag_to_id["p2-dup-2"])
+            ]
+            self.assertEqual(len(dup_hits), 1)
+
+            # 13: Older relevant opportunity beyond 200-record window still retrieved & ranked
+            self.assertIn(tag_to_id["p2-older-relevant"], rec_ids)
+
+            # 8: Full-time preference includes Full-time and excludes Internship
+            ft_profile = {
+                "preferred_roles": ["Backend Software Engineer"],
+                "preferred_domains": ["Backend Development"],
+                "preferred_employment_types": ["Full-time"],
+                "preferred_work_modes": ["Remote"],
+                "preferred_locations": ["India"],
+                "resume_skills": ["python", "flask", "sql", "docker"],
+                "experience_level": "1-2 years",
+                "graduation_year": None,
+            }
+            ft_ids = [r["id"] for r in recommender.compute_recommendations(ft_profile, limit=25)["recommendations"]]
+            self.assertIn(tag_to_id["p2-fulltime-role"], ft_ids)
+            self.assertNotIn(tag_to_id["p2-strong-role"], ft_ids)
+
+            # 10: Location mismatch excluded for On-site Bengaluru preference
+            onsite_profile = {
+                "preferred_roles": ["Backend Developer"],
+                "preferred_domains": ["Backend Development"],
+                "preferred_employment_types": ["Internship"],
+                "preferred_work_modes": ["On-site"],
+                "preferred_locations": ["Bengaluru"],
+                "resume_skills": ["python", "flask", "sql", "docker"],
+                "experience_level": "Fresher",
+                "graduation_year": None,
+            }
+            onsite_ids = [r["id"] for r in recommender.compute_recommendations(onsite_profile, limit=25)["recommendations"]]
+            self.assertIn(tag_to_id["p2-onsite-blr"], onsite_ids)
+            self.assertNotIn(tag_to_id["p2-onsite-mumbai"], onsite_ids)
+
+            # 14: Explainable recommendation output + live /api/opportunities/recommended contract
+            client = app.test_client()
+            self._register_and_login(client, "phase2user@example.com", "Phase Two User")
+            put_res = client.put(
+                "/api/profile",
+                json={
+                    "preferred_roles": ["Backend Developer"],
+                    "preferred_domains": ["Backend Development"],
+                    "preferred_employment_types": ["Internship"],
+                    "preferred_work_modes": ["Remote"],
+                    "preferred_locations": ["India"],
+                    "resume_skills": ["python", "flask", "sql", "docker"],
+                    "experience_level": "Fresher",
+                    "graduation_year": 2027,
+                },
+            )
+            self.assertEqual(put_res.status_code, 200)
+            api_res = client.get("/api/opportunities/recommended")
+            self.assertEqual(api_res.status_code, 200)
+            api_data = json.loads(api_res.data)
+            self.assertIn("recommendations", api_data)
+            self.assertIn("eligibility_summary", api_data)
+            self.assertIn("disclaimer", api_data)
+            self.assertGreater(len(api_data["recommendations"]), 0)
+            top = api_data["recommendations"][0]
+            self.assertGreaterEqual(top["match_score"], 0.0)
+            self.assertLessEqual(top["match_score"], 100.0)
+            for field in (
+                "match_score",
+                "matching_skills",
+                "missing_required_skills",
+                "role_relevance",
+                "eligibility_status",
+                "eligibility_notes",
+                "score_breakdown",
+                "match_reasons",
+                "is_estimated_match",
+            ):
+                self.assertIn(field, top)
+            self.assertIn(top["eligibility_status"], ("eligible", "eligible_unverified"))
+            self.assertTrue(top["is_estimated_match"])
+        finally:
+            conn.execute("DELETE FROM opportunities WHERE external_id LIKE 'p2-%'")
+            if previously_active:
+                placeholders = ", ".join("?" for _ in previously_active)
+                conn.execute(
+                    f"UPDATE opportunities SET is_active = 1 WHERE id IN ({placeholders})",
+                    previously_active,
+                )
+            conn.commit()
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

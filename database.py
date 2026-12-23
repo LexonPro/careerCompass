@@ -786,6 +786,60 @@ def query_opportunities(filters: dict) -> dict:
     }
 
 
+def query_recommendation_candidates(profile: dict = None, batch_size: int = 250, max_scan: int = 3000) -> list[dict]:
+    """
+    Retrieves eligible active opportunity candidates from SQLite via paginated batches
+    and SQL pre-filtering without dropping older high-relevance records or unknown fields.
+    """
+    profile = profile or {}
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    where_clauses = [
+        "is_active = 1",
+        "(deadline IS NULL OR deadline = '' OR deadline >= ?)",
+    ]
+    params = [today_str]
+
+    pref_emps = [str(e).strip() for e in (profile.get("preferred_employment_types") or []) if str(e).strip()]
+    if pref_emps:
+        ph = ", ".join(["?"] * len(pref_emps))
+        where_clauses.append(f"(employment_type IN ({ph}) OR employment_type = 'Unknown')")
+        params.extend(pref_emps)
+
+    pref_modes = [str(m).strip() for m in (profile.get("preferred_work_modes") or []) if str(m).strip()]
+    if pref_modes:
+        ph = ", ".join(["?"] * len(pref_modes))
+        where_clauses.append(f"(work_mode IN ({ph}) OR work_mode = 'Not specified')")
+        params.extend(pref_modes)
+
+    where_sql = " AND ".join(where_clauses)
+    order_sql = "ORDER BY CASE WHEN posted_at IS NULL THEN 1 ELSE 0 END, posted_at DESC, id DESC"
+
+    conn = get_db()
+    cursor = conn.cursor()
+    candidates = []
+    offset = 0
+    safe_batch = max(min(int(batch_size or 250), 500), 50)
+    safe_cap = max(int(max_scan or 3000), safe_batch)
+
+    while offset < safe_cap:
+        fetch_n = min(safe_batch, safe_cap - offset)
+        cursor.execute(
+            f"SELECT * FROM opportunities WHERE {where_sql} {order_sql} LIMIT ? OFFSET ?",
+            params + [fetch_n, offset],
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            break
+        candidates.extend(_row_to_opportunity_dict(r) for r in rows)
+        if len(rows) < fetch_n:
+            break
+        offset += len(rows)
+
+    conn.close()
+    return candidates
+
+
 def get_discovered_opportunity_by_id(opp_id: int):
     conn = get_db()
     cursor = conn.cursor()

@@ -125,12 +125,15 @@ flowchart LR
   `themuse` (The Muse), `internshala` (Internshala), `wellfound` (Wellfound), `linkedin` (LinkedIn Jobs), `indeed` (Indeed India), `naukri` (Naukri), `foundit` (Foundit), `yc_workatastartup` (YC Work at a Startup), `aicte` (AICTE Internship Portal), `ncs` (National Career Service), `gov_portals` (Government Internship Portals), `company_careers` (Official Company Career Portals), `university_research` (University & Research Career Pages).
 
 ### 4.4 Personalized Recommendations (`recommender.py`)
-Computes an estimated profile score (capped at `99.0`, labeled as estimated and non-guaranteed) from:
-- Technical skill overlap (`+12` per matched skill up to `48.0`)
-- Preferred/role-inferred domain match (`+20.0`)
-- Target role title token match (`+10.0`)
-- Employment type (`+10.0`), work mode (`+8.0`), and location compatibility (`+8.0`)
-- Experience fit (`+8.0` for fresher/entry roles, `-15.0` penalty when 3+ years are required)
+Performs pre-ranking eligibility filtering, deduplication, paginated candidate retrieval (`database.query_recommendation_candidates()`), and calibrated `0.0–100.0` explainable scoring (labeled `is_estimated_match=True` with non-guaranteed disclaimer):
+- **Eligibility Filtering (`evaluate_eligibility()`)**: Screens active status & non-expired deadlines, explicit graduation/batch years (`extract_graduation_years()`), employment type, work mode, experience floors/seniority titles, and location + remote geo-eligibility—explicitly separating `ineligible` rejections from unknown/unspecified requirements (`eligible_unverified`).
+- **Calibrated Scoring (`0–100`)**:
+  - Technical skill overlap (`0–45.0`: `38.0` required skill coverage + depth, `7.0` preferred/nice-to-have skills)
+  - Target role similarity (`0–22.0`: strong exact/synonym `22.0` or aligned multi-token `18.0`, weak partial `7.0`, isolated generic/conflicting tokens `0.0`)
+  - Explicit (`15.0`) or role-inferred (`10.0`) domain match (`0–15.0`)
+  - Verified preferences (`0–12.0`: employment type `+4.0`, work mode `+4.0`, location `+4.0`)
+  - Verified experience & posting freshness (`0–6.0`: experience `+3.0`, recency `+1.0` to `+3.0`)
+- **Explainable Output**: Returns `match_score`, `matching_skills`, `missing_required_skills`, `role_relevance`, `eligibility_status`, `eligibility_notes`, `score_breakdown`, and `match_reasons`.
 
 ### 4.5 My Applications & Analytics (`database.py`, `app.py`)
 - **Lifecycle Stages (9)**: `Saved`, `Preparing Application`, `Applied`, `Online Assessment`, `Interview Scheduled`, `Interview Completed`, `Offer Received`, `Rejected`, `Withdrawn`.
@@ -247,7 +250,7 @@ cp .env.example .env
 # 3. Initialize / migrate SQLite schema (optional; also runs automatically on boot)
 python database.py
 
-# 4. Run full automated unit, integration, and security suite (13 tests)
+# 4. Run full automated unit, integration, and security suite (15 tests)
 python -m unittest test_app.py -v
 
 # 5. Start the web server (default port 5000, debug off)
