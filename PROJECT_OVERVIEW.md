@@ -1,6 +1,6 @@
 # Career Compass: Project Overview & Implementation Guide 🧭🚀
 
-This document provides a complete breakdown of the **Career Compass** project, an AI-Powered Career Guidance & Resume Analyzer. It serves as a comprehensive overview of the project's architecture, its features, and how it is implemented under the hood.
+This document provides a condensed architectural summary of **Career Compass**. For the complete technical guide (database schema, scoring formulas, all 24 discovery sources, API contracts, and security controls), see [DOCUMENTATION.md](DOCUMENTATION.md).
 
 > [!NOTE]
 > This project is designed as a B.Tech Mini Project, focused on bridging the gap between students' current skills and industry requirements through AI-driven resume analysis and career roadmapping.
@@ -51,7 +51,7 @@ graph TD;
 2.  **Extraction**: The `parser_engine.py` reads the file using `PyMuPDF` (for PDFs) or `python-docx` (for Word documents) and extracts the raw text.
 3.  **NLP Processing**: The `ats_engine.py` takes the raw text. It uses `spaCy` for Named Entity Recognition (to find skills, education, etc.) and `scikit-learn`'s TF-IDF vectorizer to calculate the cosine similarity between the resume and standard job descriptions.
 4.  **AI Generation**: The `ai_chatbot.py` leverages the `google-generativeai` (Gemini API) to provide intelligent feedback, suggest action verbs, and answer career queries.
-5.  **Presentation**: The backend aggregates these scores, skill gaps, and roadmaps, and dynamically renders them on the frontend dashboard using HTML/CSS and `Chart.js`.
+5.  **Presentation**: The backend aggregates these scores, skill gaps, and roadmaps, and renders them dynamically on the Graphite Dark/Light workspace dashboard using semantic HTML/CSS and inline SVG gauges and charts.
 
 ---
 
@@ -59,8 +59,8 @@ graph TD;
 
 | Layer | Technologies Used | Purpose |
 | :--- | :--- | :--- |
-| **Frontend** | HTML5, CSS3, Vanilla JS, Chart.js | Delivers a responsive, Glassmorphism-themed UI with interactive charts. |
-| **Backend** | Python 3.11, Flask | Serves web pages, handles API routing, and manages file uploads. |
+| **Frontend** | HTML5, CSS3, Vanilla JS, Inline SVGs | Delivers a responsive Graphite Dark/Light sidebar UI with SVG gauges and trend charts. |
+| **Backend** | Python 3.11+, Flask 3.1+ | Serves web pages, enforces RBAC/CSRF/CSP/rate limiting, and manages file uploads. |
 | **Database** | SQLite3 (`database.py`) | Stores user profiles and tracks historical resume scores. |
 | **NLP & AI** | `spaCy`, `scikit-learn`, Gemini API | Performs keyword matching, TF-IDF cosine similarity, and generative AI responses. |
 | **Utilities** | `PyMuPDF` (`fitz`), `python-docx` | Extracts text from binary document formats. |
@@ -90,7 +90,7 @@ Uses SQLite with forward-only versioned migrations (`schema_migrations`), indexe
 Aggregates listings via official/public APIs and RSS feeds with strict normalization, SHA-256 deduplication preserving cross-source provenance, failure-isolated sync logging, explainable profile matching, Kanban/Table workflows, and application funnel analytics.
 
 ### 7. Automated Test Suite (`test_app.py`)
-Tests resume parsing (PDF/DOCX/TXT + special character skills), TF-IDF & custom JD scoring, ML role prediction, strict normalization & deduplication, mocked connector failure isolation, full multi-select filter combinations, two-user isolation, immutable status history, analytics, CSV formula sanitization, rate limiting, and HTML/CSS integrity against an isolated temporary database.
+Tests resume parsing (PDF/DOCX/TXT + signature/zip-bomb rejection + special character skills), TF-IDF & custom JD scoring, ML role prediction, strict normalization & deduplication, mocked connector failure isolation, full multi-select filter combinations, two-user & guest session isolation, immutable status history, analytics, CSV formula sanitization, rate limiting, RBAC admin enforcement, CSRF & Origin validation, strict CSP headers, SSRF checks, error key redaction, and HTML/CSS integrity against an isolated temporary database.
 
 ---
 
