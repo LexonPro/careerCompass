@@ -3,10 +3,12 @@ import os
 import re
 import threading
 import time
+from urllib.parse import urlsplit, urlunsplit
 import xml.etree.ElementTree as ET
 
 import requests
 
+import auth
 import database
 import opportunity_aggregator
 
@@ -41,6 +43,13 @@ class SourceConnectorError(Exception):
     """Raised when an automated connector cannot reach or parse its upstream API."""
 
 
+def _sanitize_error_text(text: str) -> str:
+    """Strips query parameters and common credential tokens from error strings."""
+    cleaned = re.sub(r"https?://[^\s'\"]+", lambda m: urlunsplit((*urlsplit(m.group(0))[:3], "", "")), str(text or ""))
+    cleaned = re.sub(r"(?i)(app_id|app_key|api_key|key|token|secret)=[^\s&'\"]+", r"\1=[REDACTED]", cleaned)
+    return cleaned[:400]
+
+
 def _parse_board_env(env_var: str, defaults: list) -> list[tuple[str, str, str]]:
     raw = os.environ.get(env_var, "").strip()
     if not raw:
@@ -48,26 +57,46 @@ def _parse_board_env(env_var: str, defaults: list) -> list[tuple[str, str, str]]
     boards = []
     for token in raw.split(","):
         slug = token.strip()
-        if slug:
+        if slug and re.match(r"^[a-zA-Z0-9._-]{1,64}$", slug):
             boards.append((slug, slug.replace("-", " ").title(), ""))
     return boards or defaults
 
 
-def _http_get_with_retry(url: str, params: dict = None, headers: dict = None, retries: int = 2, timeout: int = 12):
+def _http_get_with_retry(
+    url: str,
+    params: dict = None,
+    headers: dict = None,
+    retries: int = 2,
+    timeout: int = 12,
+    enforce_safe_fetch: bool = False,
+    max_bytes: int = 5 * 1024 * 1024,
+):
+    if enforce_safe_fetch and not auth.is_safe_external_fetch_url(url):
+        raise SourceConnectorError("Rejected unsafe or private external feed URL.")
+
     merged_headers = {"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"}
     if headers:
         merged_headers.update(headers)
 
+    safe_url_label = urlunsplit((*urlsplit(url)[:3], "", ""))
     last_err = None
     for attempt in range(retries + 1):
         try:
-            resp = requests.get(url, params=params, headers=merged_headers, timeout=timeout)
+            resp = requests.get(
+                url,
+                params=params,
+                headers=merged_headers,
+                timeout=timeout,
+                allow_redirects=not enforce_safe_fetch,
+            )
             if resp.status_code == 200:
+                if len(resp.content) > max_bytes:
+                    raise SourceConnectorError(f"Response from {safe_url_label} exceeded maximum allowed size.")
                 return resp
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
                 time.sleep(0.6 * (attempt + 1))
                 continue
-            raise SourceConnectorError(f"HTTP {resp.status_code} from {url}")
+            raise SourceConnectorError(f"HTTP {resp.status_code} from {safe_url_label}")
         except SourceConnectorError:
             raise
         except Exception as e:
@@ -75,8 +104,8 @@ def _http_get_with_retry(url: str, params: dict = None, headers: dict = None, re
             if attempt < retries:
                 time.sleep(0.5 * (attempt + 1))
                 continue
-            raise SourceConnectorError(f"Network error contacting {url}: {e}") from e
-    raise SourceConnectorError(str(last_err or "Request failed"))
+            raise SourceConnectorError(_sanitize_error_text(f"Network error contacting {safe_url_label}: {e}")) from e
+    raise SourceConnectorError(_sanitize_error_text(str(last_err or "Request failed")))
 
 
 # ==========================================
@@ -394,6 +423,8 @@ def fetch_adzuna_records() -> list[dict]:
         raise SourceConnectorError("ADZUNA_APP_ID and ADZUNA_APP_KEY environment variables are not configured.")
 
     country = os.environ.get("ADZUNA_COUNTRY", "in").strip().lower() or "in"
+    if not re.match(r"^[a-z]{2}$", country):
+        raise SourceConnectorError("ADZUNA_COUNTRY must be a valid 2-letter ISO country code.")
     resp = _http_get_with_retry(
         f"https://api.adzuna.com/v1/api/jobs/{country}/search/1",
         params={
@@ -482,7 +513,11 @@ def fetch_rss_records() -> list[dict]:
 
     records = []
     for feed_url in [u.strip() for u in feeds_raw.split(",") if u.strip()]:
-        resp = _http_get_with_retry(feed_url, headers={"Accept": "application/rss+xml, application/atom+xml, application/xml"})
+        resp = _http_get_with_retry(
+            feed_url,
+            headers={"Accept": "application/rss+xml, application/atom+xml, application/xml"},
+            enforce_safe_fetch=True,
+        )
         root = _safe_parse_xml(resp.text)
 
         # Support RSS 2.0 (<channel>/<item>) and Atom (<entry>)
@@ -628,7 +663,7 @@ def sync_source(source_id: str) -> dict:
         }
     except Exception as e:
         duration_ms = int((time.monotonic() - t0) * 1000)
-        err_msg = str(e)[:500]
+        err_msg = _sanitize_error_text(str(e))[:500]
         conn = database.get_db()
         conn.execute("""
             UPDATE opportunity_sources

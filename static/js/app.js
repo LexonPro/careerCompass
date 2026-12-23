@@ -1,8 +1,33 @@
 document.addEventListener('DOMContentLoaded', () => {
 
     // ==========================================
-    // SHARED HELPERS & SECURITY UTILITIES
+    // SHARED HELPERS, CSRF & SECURITY UTILITIES
     // ==========================================
+
+    let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = async (input, init = {}) => {
+        const method = String(init.method || 'GET').toUpperCase();
+        const urlStr = typeof input === 'string' ? input : (input?.url || '');
+        const isSameOrigin = urlStr.startsWith('/') || urlStr.startsWith(window.location.origin);
+        if (isSameOrigin && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+            if (!csrfToken) {
+                try {
+                    const cr = await _origFetch('/api/auth/csrf');
+                    if (cr.ok) {
+                        const cd = await cr.json();
+                        if (cd.csrf_token) csrfToken = cd.csrf_token;
+                    }
+                } catch (_) {}
+            }
+            const headers = new Headers(init.headers || {});
+            if (csrfToken && !headers.has('X-CSRF-Token')) {
+                headers.set('X-CSRF-Token', csrfToken);
+            }
+            init = { ...init, headers };
+        }
+        return _origFetch(input, init);
+    };
 
     function escapeHTML(str) {
         if (str === null || str === undefined) return '';
@@ -335,6 +360,7 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const res = await fetch('/api/auth/me');
             const data = await res.json();
+            if (data.csrf_token) csrfToken = data.csrf_token;
             if (res.ok && data.authenticated) {
                 currentUser = data.user;
                 currentProfile = data.profile;
@@ -356,6 +382,9 @@ document.addEventListener('DOMContentLoaded', () => {
         const guestHeader = document.getElementById('authHeaderControls');
         const userHeader = document.getElementById('authUserControls');
         const nameSpan = document.getElementById('headerUserName');
+        const isAdmin = Boolean(currentUser && currentUser.role === 'admin');
+        const syncModalBtn = document.getElementById('openSyncModalBtn');
+        const syncBtn = document.getElementById('syncNowBtn');
 
         if (currentUser) {
             if (guestHeader) guestHeader.hidden = true;
@@ -365,6 +394,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (guestHeader) guestHeader.hidden = false;
             if (userHeader) userHeader.hidden = true;
         }
+        if (syncModalBtn) syncModalBtn.hidden = !isAdmin;
+        if (syncBtn) syncBtn.hidden = !isAdmin;
         syncAuthGates();
     }
 
@@ -399,6 +430,7 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             const data = await res.json();
             if (res.ok && data.status === 'success') {
+                if (data.csrf_token) csrfToken = data.csrf_token;
                 currentUser = data.user;
                 currentProfile = data.profile;
                 await refreshSavedOpportunityIds();
@@ -419,7 +451,11 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     document.getElementById('headerLogoutBtn')?.addEventListener('click', async () => {
-        await fetch('/api/auth/logout', { method: 'POST' });
+        const res = await fetch('/api/auth/logout', { method: 'POST' });
+        try {
+            const data = await res.json();
+            if (data.csrf_token) csrfToken = data.csrf_token;
+        } catch (_) {}
         currentUser = null;
         currentProfile = null;
         savedOpportunityIds.clear();
@@ -434,9 +470,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function loadDashboardOverview() {
         try {
-            const [histRes, syncRes, recRes] = await Promise.all([
+            const [histRes, srcRes, recRes] = await Promise.all([
                 fetch('/api/history'),
-                fetch('/api/opportunities/sync/status'),
+                fetch('/api/opportunities/sources'),
                 fetch('/api/opportunities/recommended')
             ]);
             if (histRes.ok) {
@@ -450,13 +486,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     document.getElementById('ovAtsSub').textContent = 'Run Resume Analyzer to benchmark';
                 }
             }
-            if (syncRes.ok) {
-                const sd = await syncRes.json();
+            if (srcRes.ok) {
+                const sd = await srcRes.json();
                 document.getElementById('ovOppCountVal').textContent = sd.active_opportunities ?? 0;
                 const integrated = (sd.sources || []).filter(s => s.last_sync_status === 'success').length;
                 document.getElementById('ovSyncSub').textContent = integrated > 0
-                    ? `${integrated} live sources synced`
-                    : 'Open Explore to sync sources';
+                    ? `${integrated} live sources active`
+                    : 'Browse verified listings';
             }
             if (recRes.ok) {
                 const rd = await recRes.json();
@@ -627,6 +663,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     clearFileBtn?.addEventListener('click', resetDropzoneUI);
+    document.getElementById('exportPdfBtn')?.addEventListener('click', () => window.print());
 
     analyzeForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1005,6 +1042,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const externalSources = allSources.filter(s => s.integration_mode === 'external_search_only' || s.id === 'unstop');
         grid.innerHTML = externalSources.map(src => {
             const href = buildExternalSearchUrl(src.search_url_template || src.base_url, exploreFilters.search, exploreFilters.location);
+            if (!isSafeHttpUrl(href)) return '';
             return `
                 <a href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer" class="portal-link-card">
                     <div>
@@ -1244,11 +1282,11 @@ document.addEventListener('DOMContentLoaded', () => {
             card.className = 'opp-card';
 
             const logoHtml = opp.company_logo && isSafeHttpUrl(opp.company_logo)
-                ? `<img src="${escapeHTML(opp.company_logo)}" alt="" class="opp-logo" onerror="this.style.display='none'">`
+                ? `<img src="${escapeHTML(opp.company_logo)}" alt="" class="opp-logo">`
                 : `<div class="opp-logo-fallback" aria-hidden="true">${escapeHTML(getCompanyInitials(opp.company_name))}</div>`;
 
             const sourceIcon = opp.source_logo && isSafeHttpUrl(opp.source_logo)
-                ? `<img src="${escapeHTML(opp.source_logo)}" alt="" class="opp-source-logo" onerror="this.style.display='none'">`
+                ? `<img src="${escapeHTML(opp.source_logo)}" alt="" class="opp-source-logo">`
                 : '';
 
             const geoHtml = opp.geo_eligibility && opp.work_mode === 'Remote'
@@ -1301,6 +1339,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>
             `;
 
+            card.querySelectorAll('img.opp-logo, img.opp-source-logo').forEach(img => {
+                img.addEventListener('error', () => { img.style.display = 'none'; });
+            });
             card.querySelector('.opp-title')?.addEventListener('click', () => openOpportunityDetail(opp.id));
             card.querySelector('.opp-title')?.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openOpportunityDetail(opp.id); }
@@ -1581,6 +1622,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 box.hidden = !box.hidden;
             });
             document.getElementById('detailReportSubmitBtn')?.addEventListener('click', async () => {
+                if (!currentUser) {
+                    oppDetailModal.hidden = true;
+                    openAuthModal('login');
+                    return;
+                }
                 const reason = document.getElementById('detailReportReason').value.trim();
                 const fb = document.getElementById('detailReportFeedback');
                 if (!reason) { fb.textContent = 'Please enter a reason.'; return; }
@@ -1678,7 +1724,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                     <td>
                                         ${s.integration_mode !== 'external_search_only'
                                             ? `<button type="button" class="btn-secondary btn-sm sync-one-btn" data-id="${escapeHTML(s.id)}">Sync</button>`
-                                            : `<a href="${escapeHTML(s.base_url)}" target="_blank" rel="noopener noreferrer" class="btn-link">Open</a>`}
+                                            : (isSafeHttpUrl(s.base_url) ? `<a href="${escapeHTML(s.base_url)}" target="_blank" rel="noopener noreferrer" class="btn-link">Open</a>` : '<span class="empty-inline">—</span>')}
                                     </td>
                                 </tr>
                             `).join('')}

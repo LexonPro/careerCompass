@@ -1,5 +1,6 @@
 import io
 import re
+import zipfile
 
 try:
     import pymupdf
@@ -131,8 +132,14 @@ def extract_skills(text: str) -> list[str]:
     return sorted(found_skills)
 
 
+MAX_EXTRACTED_TEXT_CHARS = 120000
+MAX_PDF_PAGES = 30
+MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024
+MAX_DOCX_ZIP_ENTRIES = 500
+
+
 def extract_text_from_file(file_storage):
-    """Extracts raw text from uploaded file object (PDF, DOCX, or TXT)."""
+    """Extracts raw text safely from validated PDF, DOCX, or TXT uploads."""
     raw_filename = getattr(file_storage, "filename", "") or ""
     filename = raw_filename.lower().strip()
 
@@ -156,15 +163,25 @@ def extract_text_from_file(file_storage):
 
     try:
         if filename.endswith(".pdf"):
+            if not file_bytes.lstrip().startswith(b"%PDF-"):
+                raise ValueError("Invalid PDF file signature.")
             text_parts = []
             with pymupdf.open(stream=file_bytes, filetype="pdf") as doc:
+                if len(doc) > MAX_PDF_PAGES:
+                    raise ValueError(f"PDF exceeds maximum supported page count ({MAX_PDF_PAGES} pages).")
                 for page in doc:
                     page_text = page.get_text()
                     if page_text:
                         text_parts.append(page_text)
-            return "\n".join(text_parts)
+            return "\n".join(text_parts)[:MAX_EXTRACTED_TEXT_CHARS]
 
         if filename.endswith(".docx"):
+            if not file_bytes.startswith(b"PK"):
+                raise ValueError("Invalid DOCX archive signature.")
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                infos = zf.infolist()
+                if len(infos) > MAX_DOCX_ZIP_ENTRIES or sum(i.file_size for i in infos) > MAX_DOCX_UNCOMPRESSED_BYTES:
+                    raise ValueError("DOCX archive exceeds safe decompression limits.")
             import docx
             doc = docx.Document(io.BytesIO(file_bytes))
             parts = [p.text for p in doc.paragraphs if p.text and p.text.strip()]
@@ -173,17 +190,19 @@ def extract_text_from_file(file_storage):
                     row_cells = [cell.text.strip() for cell in row.cells if cell.text and cell.text.strip()]
                     if row_cells:
                         parts.append(" | ".join(dict.fromkeys(row_cells)))
-            return "\n".join(parts)
+            return "\n".join(parts)[:MAX_EXTRACTED_TEXT_CHARS]
 
         # .txt
+        if b"\x00" in file_bytes[:8192]:
+            raise ValueError("Uploaded text file contains binary content.")
         try:
-            return file_bytes.decode("utf-8")
+            return file_bytes.decode("utf-8")[:MAX_EXTRACTED_TEXT_CHARS]
         except UnicodeDecodeError:
-            return file_bytes.decode("latin-1", errors="ignore")
+            return file_bytes.decode("latin-1", errors="ignore")[:MAX_EXTRACTED_TEXT_CHARS]
     except ValueError:
         raise
     except Exception as e:
-        raise ValueError(f"Failed to parse uploaded file: {e}") from e
+        raise ValueError("Failed to parse uploaded file. Ensure it is a valid, uncorrupted PDF, DOCX, or TXT document.") from e
 
 
 def _extract_candidate_name(lines: list[str], raw_text: str) -> str:

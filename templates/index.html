@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <title>Career Compass — Resume Audit, Opportunity Discovery &amp; Application Tracker</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2334d399' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpolygon points='16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -235,7 +236,7 @@
                                 <p class="section-subtitle" id="resRoleTitle">Target role: Data Engineer</p>
                                 <p class="role-hint" id="resRoleDesc"></p>
                             </div>
-                            <button type="button" class="btn-secondary btn-sm print-hide" onclick="window.print()">Export report</button>
+                            <button type="button" class="btn-secondary btn-sm print-hide" id="exportPdfBtn">Export report</button>
                         </div>
 
                         <div id="candidateMetaRow" class="candidate-meta-row"></div>
@@ -396,9 +397,9 @@
                             <h1 class="section-title">Explore Opportunities</h1>
                             <p class="section-subtitle">Normalized listings from official career APIs, public job feeds, and external portals</p>
                         </div>
-                        <div class="section-header-actions">
-                            <button type="button" class="btn-secondary btn-sm" id="openSyncModalBtn">Sync status</button>
-                            <button type="button" class="btn-primary btn-sm" id="syncNowBtn">Sync sources</button>
+                        <div class="section-header-actions" id="exploreAdminActions">
+                            <button type="button" class="btn-secondary btn-sm" id="openSyncModalBtn" hidden>Sync status</button>
+                            <button type="button" class="btn-primary btn-sm" id="syncNowBtn" hidden>Sync sources</button>
                         </div>
                     </div>
 
@@ -985,8 +986,8 @@
                     <input type="email" id="authEmail" class="form-input" required placeholder="name@example.com">
                 </div>
                 <div class="form-group" style="margin-top: 12px;">
-                    <label class="form-label" for="authPassword">Password (minimum 8 characters)</label>
-                    <input type="password" id="authPassword" class="form-input" required minlength="8" placeholder="Password">
+                    <label class="form-label" for="authPassword">Password (8+ chars: uppercase, lowercase, number)</label>
+                    <input type="password" id="authPassword" class="form-input" required minlength="8" maxlength="128" placeholder="Password">
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn-secondary" id="authCancelBtn">Cancel</button>
