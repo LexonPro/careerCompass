@@ -180,6 +180,20 @@ def _skill_pattern(term: str) -> str:
     return r"(?<![a-z0-9])" + escaped + r"(?![a-z0-9])"
 
 
+_COMPILED_SKILL_PATTERNS = {
+    skill: (
+        re.compile(r"(?<![A-Za-z0-9+#])" + re.escape("R" if skill == "r" else "Go") + r"(?![A-Za-z0-9+#])")
+        if skill in _CASE_SENSITIVE_SHORT_SKILLS
+        else re.compile(_skill_pattern(skill))
+    )
+    for skill in SKILL_VOCABULARY
+}
+_COMPILED_ALIAS_PATTERNS = {
+    alias: (re.compile(_skill_pattern(alias)), canonical_list)
+    for alias, canonical_list in SKILL_ALIASES.items()
+}
+
+
 def extract_skills(text: str) -> list[str]:
     """Extracts normalized, deduplicated canonical technical skills from text."""
     if not text:
@@ -187,18 +201,13 @@ def extract_skills(text: str) -> list[str]:
     found_skills = set()
     text_lower = text.lower()
 
-    for skill in SKILL_VOCABULARY:
-        if skill in _CASE_SENSITIVE_SHORT_SKILLS:
-            # Match uppercase Go / R only in clear token boundaries so 'go to' or stray letters don't trigger
-            cap_tok = skill.upper() if skill == "r" else "Go"
-            if re.search(r"(?<![A-Za-z0-9+#])" + re.escape(cap_tok) + r"(?![A-Za-z0-9+#])", text):
-                found_skills.add(skill)
-            continue
-        if re.search(_skill_pattern(skill), text_lower):
+    for skill, pat in _COMPILED_SKILL_PATTERNS.items():
+        haystack = text if skill in _CASE_SENSITIVE_SHORT_SKILLS else text_lower
+        if pat.search(haystack):
             found_skills.add(skill)
 
-    for alias, canonical_list in SKILL_ALIASES.items():
-        if re.search(_skill_pattern(alias), text_lower):
+    for _alias, (pat, canonical_list) in _COMPILED_ALIAS_PATTERNS.items():
+        if pat.search(text_lower):
             for canonical in canonical_list:
                 found_skills.add(canonical)
 

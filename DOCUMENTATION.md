@@ -143,6 +143,8 @@ Applied automatically on boot via `database.init_db()`:
 - **Migration `002_add_jobicy_himalayas_update_themuse`**: Seeds `jobicy` and `himalayas` connectors and transitions `themuse` to `external_search_only`.
 - **Migration `003_security_rbac_and_isolation`**: Adds `users.role` (`NOT NULL DEFAULT 'user'`) and `scans.session_token` with index `idx_scans_user_session`.
 - **Migration `004_phase3_aggregation_quality`**: Adds canonical URLs (`canonical_listing_url`, `canonical_application_url`), `graduation_years`, `lifecycle_status`, `missed_sync_count`, `verification_failure_count`, `repost_count`, `last_reposted_at`, source `last_cursor`/`consecutive_failures`, and `sync_logs` pagination/mode columns with idempotent backfill and indexes.
+- **Migration `005_production_indexes`**: Adds composite covering index `idx_opp_active_posted` (`is_active, posted_at DESC, id DESC`), `idx_opp_active_deadline`, and `idx_apps_user_created` for fast pagination and analytics without temp B-tree sorts.
+- **SQLite Reliability**: Runs in `PRAGMA journal_mode = WAL` + `PRAGMA synchronous = NORMAL` + `busy_timeout = 15000`, exposes `database.check_database_health()` (`PRAGMA quick_check(1)` + schema check) and consistent online snapshots via `database.backup_database()`.
 
 Active SQLite tables (`13` total):
 `users`, `user_profiles`, `scans`, `skills_taxonomy`, `opportunity_sources`, `opportunities`, `opportunity_reports`, `sync_logs`, `applications`, `application_status_history`, `audit_logs`, `schema_migrations`, `sqlite_sequence`.
@@ -161,14 +163,15 @@ Implemented in [`auth.py`](file:///home/lexon/Project/careerCompass/auth.py), [`
   - `@auth.admin_required` restricts `/api/opportunities/sync*` and `/api/admin/audit-logs` to admins (`401` anonymous, `403` non-admin, logged to `audit_logs`). Non-admin UI hides sync buttons.
   - Applications are strictly scoped to `WHERE user_id = ?`; resume scans are isolated to `user_id` for authenticated accounts or `SHA-256(session["guest_token"])` in `scans.session_token` for anonymous visitors (never exposing raw or hashed tokens in API responses, clearing `session_token` once claimed, and eliminating cross-user, guest-to-guest, and legacy unscoped scan IDOR).
 - **CSRF, Origin & Security Headers**:
-  - Every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) checks same-origin `Origin` against host/allowlist and validates `X-CSRF-Token` against `session["csrf_token"]` (automatically injected by `app.js` using `<meta name="csrf-token">` and auth payloads).
-  - Strict `Content-Security-Policy` (`script-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'self'`, `form-action 'self'`; zero inline `onclick`/`onerror` attributes), `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, conditional `Strict-Transport-Security`, and `Cache-Control: no-store, private` on sensitive `/api/*` routes.
+  - Every mutating request (`POST`, `PUT`, `PATCH`, `DELETE`) checks `Origin` (falling back to `Referer` when `Origin` is absent) against host/allowlist and validates `X-CSRF-Token` against `session["csrf_token"]` (automatically injected by `app.js` using `<meta name="csrf-token">` and auth payloads).
+  - Reverse-proxy forwarding headers (`X-Forwarded-*`) are honored only when `CAREER_COMPASS_TRUST_PROXY=1` via Werkzeug `ProxyFix`; boot validation (`auth.validate_runtime_config(strict=...)`) rejects insecure defaults when `CAREER_COMPASS_PRODUCTION=1`.
+  - Strict `Content-Security-Policy` (`script-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'self'`, `form-action 'self'`; zero inline `onclick`/`onerror` attributes), `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, conditional `Strict-Transport-Security`, and `Cache-Control: no-store, private` on sensitive endpoints (including `/api/analyze`, `/api/opportunities/recommended`, `/health`).
 - **SSRF, XML XXE & Injection Defenses**:
   - External RSS feed URLs pass `auth.is_safe_external_fetch_url()` (HTTPS/HTTP only, no URL credentials, blocking loopback, private, link-local, multicast, and reserved IPs with redirects disabled and 5 MB response limits). XML parser rejects `<!DOCTYPE` and `<!ENTITY` declarations.
   - SQL queries use `?` placeholders with explicit allowlisted update columns and escaped `LIKE` clauses (`ESCAPE '\'`).
-- **Rate Limiting & Debug Safety**:
-  - Memory-bounded sliding-window rate limiter (`MAX_BUCKETS = 10000`) guards auth (`register`/`login`), `/api/analyze`, `/api/chat`, `/api/profile`, `/api/opportunities*`, `/api/opportunities/*/report`, `/api/opportunities/sync*`, and `/api/applications*`.
-  - `FLASK_DEBUG` defaults cleanly to `"0"` (`off`), and generic JSON handlers redact stack traces on `/api/*` errors.
+- **Rate Limiting, Database Error Handling & Telemetry**:
+  - Memory-bounded sliding-window rate limiter (`MAX_BUCKETS = 10000`) guards auth (`register`/`login`), `/api/analyze`, `/api/chat`, `/api/profile`, `/api/opportunities*`, `/api/opportunities/*/report`, `/api/opportunities/sync*`, and `/api/applications*`, returning `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After` headers.
+  - `FLASK_DEBUG` defaults cleanly to `"0"` (`off`); `@app.errorhandler(sqlite3.Error)` returns sanitized JSON `503` responses without stack traces, and `auth.metrics` tracks HTTP status counts, P95 latency, resume parse failures, and sync error counts without logging PII.
 
 ---
 
@@ -198,6 +201,8 @@ Implemented in [`auth.py`](file:///home/lexon/Project/careerCompass/auth.py), [`
 | | `POST /api/opportunities/sync/<source_id>` | **Admin** | Runs single connector sync (`20/min`) |
 | | `GET /api/opportunities/sync/status` | **Admin** | Returns source sync diagnostics & `recent_logs` |
 | | `GET /api/admin/audit-logs` | **Admin** | Returns up to 100 security audit log entries |
+| | `GET /api/admin/health` | **Admin** | DB WAL/size/schema version, HTTP & P95 latency metrics, sync status & runtime config |
+| **Health** | `GET /health`, `GET /api/health` | Public | Minimal DB readiness ping & uptime (`200` healthy / `503` degraded; no secrets/PII) |
 | **Applications** | `GET /api/applications` | Auth | Filters & sorts authenticated user's applications (`120/min`) |
 | | `POST /api/applications` | Auth | Creates tracked application + initial history (`60/min`) |
 | | `GET /api/applications/<int:app_id>` | Auth (owner) | Application details + status history |
@@ -213,9 +218,11 @@ Implemented in [`auth.py`](file:///home/lexon/Project/careerCompass/auth.py), [`
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
+| `CAREER_COMPASS_PRODUCTION` | `0` | Enforces strict boot check (requires env secret >= 32 chars & `FLASK_DEBUG=0`) |
 | `CAREER_COMPASS_SECRET_KEY` | Auto `.flask_secret` (`0600`) | Flask session/CSRF signing secret (`>= 32` chars) |
 | `CAREER_COMPASS_REQUIRE_ENV_SECRET` | `0` | Set `1` in production to fail startup if env secret is missing |
 | `CAREER_COMPASS_SECURE_COOKIES` | `0` | Set `1` behind HTTPS to set `Secure` cookies and `Strict-Transport-Security` |
+| `CAREER_COMPASS_TRUST_PROXY` | `0` | Enable `ProxyFix` only when deployed behind a trusted reverse proxy |
 | `CAREER_COMPASS_ALLOWED_ORIGINS` | Empty (same-origin only) | Comma-separated CORS origin allowlist (wildcards ignored) |
 | `CAREER_COMPASS_ADMIN_EMAILS` | Empty | Comma-separated email addresses granted `admin` role |
 | `FLASK_DEBUG` | `0` | Debug mode (`0` off by default) |
@@ -227,6 +234,7 @@ Implemented in [`auth.py`](file:///home/lexon/Project/careerCompass/auth.py), [`
 | `RAPIDAPI_JSEARCH_KEY` | Empty | Optional JSearch aggregator key |
 | `CAREER_COMPASS_RSS_FEEDS` | Empty | Comma-separated external RSS/Atom URLs |
 | `CAREER_COMPASS_AUTO_SYNC_MINUTES`, `CAREER_COMPASS_DISABLE_SCHEDULER` | `360` / `0` | Background scheduler interval (`0` or `DISABLE=1` disables) |
+| `CAREER_COMPASS_SYNC_MAX_PAGES`, `CAREER_COMPASS_RETRY_BACKOFF` | `3` / `0.6` | Pagination cap and exponential retry backoff base seconds for sync connectors |
 
 ---
 
@@ -245,7 +253,7 @@ cp .env.example .env
 # 3. Initialize / migrate SQLite schema (optional; also runs automatically on boot)
 python database.py
 
-# 4. Run full automated unit, integration, and security suite (17 tests)
+# 4. Run full automated unit, integration, and security suite (18 tests)
 python -m unittest test_app.py -v
 
 # 5. Start the web server (default port 5000, debug off)

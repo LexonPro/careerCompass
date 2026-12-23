@@ -980,6 +980,7 @@ def sync_source(source_id: str, incremental: bool = True) -> dict:
         ))
         conn.commit()
         conn.close()
+        auth.metrics.record_event("sync_runs_total")
 
         return {
             "source_id": source_id,
@@ -1013,6 +1014,8 @@ def sync_source(source_id: str, incremental: bool = True) -> dict:
 
         # Never close listings on transient failure; update verification status safely
         opportunity_aggregator.record_source_verification_failure(source_id, err_msg)
+        auth.metrics.record_event("sync_runs_total")
+        auth.metrics.record_event("sync_source_failures")
 
         return {
             "source_id": source_id,

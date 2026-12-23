@@ -191,10 +191,9 @@ def evaluate_eligibility(opp: dict, profile: dict, today_str: str = None) -> dic
     if deadline and deadline < today_str:
         rejections.append(f"Application deadline passed ({deadline})")
 
-    # 2. Graduation-year eligibility check (prefer normalized DB field, fallback cleanly)
-    stored_grad = opp.get("graduation_years")
-    if isinstance(stored_grad, list) and stored_grad:
-        req_grad_years = sorted({int(y) for y in stored_grad if str(y).isdigit()})
+    # 2. Graduation-year eligibility check (use populated DB field, else fast fallback extract)
+    if opp.get("graduation_years") and isinstance(opp.get("graduation_years"), list):
+        req_grad_years = sorted({int(y) for y in opp["graduation_years"] if str(y).isdigit()})
     else:
         req_grad_years = opportunity_aggregator.extract_graduation_years(
             opp.get("title") or "", opp.get("description") or ""

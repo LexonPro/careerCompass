@@ -51,7 +51,8 @@ def get_db():
     conn = sqlite3.connect(db_path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute("PRAGMA busy_timeout = 15000")
+    conn.execute("PRAGMA temp_store = MEMORY")
     return conn
 
 
@@ -208,6 +209,13 @@ def init_db():
 
     conn.commit()
     migrations.run_migrations(conn)
+    try:
+        db_path = os.environ.get("CAREER_COMPASS_DB", DB_PATH)
+        if db_path != ":memory:":
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
+    except Exception:
+        pass
     conn.close()
     try:
         db_path = os.environ.get("CAREER_COMPASS_DB", DB_PATH)
@@ -768,8 +776,8 @@ def query_opportunities(filters: dict) -> dict:
             order_params.extend([pat_tok, pat_tok, pat_tok])
         score_sql = " + ".join(score_exprs) if score_exprs else "0"
         order_sql = f"ORDER BY ({score_sql}) DESC, CASE WHEN posted_at IS NULL THEN 1 ELSE 0 END, posted_at DESC, id DESC"
-    else:  # latest (default)
-        order_sql = "ORDER BY CASE WHEN posted_at IS NULL THEN 1 ELSE 0 END, posted_at DESC, first_seen_at DESC, id DESC"
+    else:  # latest (default) — matches idx_opp_active_posted without temp B-tree sort
+        order_sql = "ORDER BY posted_at DESC, id DESC"
         order_params = []
 
     if sort != "relevant" or not search:
@@ -825,7 +833,7 @@ def query_recommendation_candidates(profile: dict = None, batch_size: int = 250,
         params.extend(pref_modes)
 
     where_sql = " AND ".join(where_clauses)
-    order_sql = "ORDER BY CASE WHEN posted_at IS NULL THEN 1 ELSE 0 END, posted_at DESC, id DESC"
+    order_sql = "ORDER BY posted_at DESC, id DESC"
 
     conn = get_db()
     cursor = conn.cursor()
@@ -1305,6 +1313,56 @@ def log_audit_event(user_id, action: str, target_type: str = None, target_id: st
         conn.close()
     except Exception:
         pass
+
+
+def check_database_health() -> dict:
+    """Performs a fast SQLite readiness, WAL mode, size, and integrity check."""
+    import time
+    t0 = time.perf_counter()
+    db_path = os.environ.get("CAREER_COMPASS_DB", DB_PATH)
+    try:
+        conn = get_db()
+        conn.execute("SELECT 1").fetchone()
+        jm_row = conn.execute("PRAGMA journal_mode").fetchone()
+        qc_row = conn.execute("PRAGMA quick_check(1)").fetchone()
+        mig_row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+        conn.close()
+        latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+        size_bytes = os.path.getsize(db_path) if db_path != ":memory:" and os.path.exists(db_path) else 0
+        integrity_ok = bool(qc_row and str(qc_row[0]).lower() == "ok")
+        return {
+            "ok": integrity_ok,
+            "latency_ms": latency_ms,
+            "journal_mode": str(jm_row[0]).lower() if jm_row else "unknown",
+            "schema_version": int(mig_row[0] or 0) if mig_row else 0,
+            "integrity": str(qc_row[0]) if qc_row else "unknown",
+            "size_bytes": size_bytes,
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+            "error": type(e).__name__,
+        }
+
+
+def backup_database(dest_path: str) -> dict:
+    """Creates an online consistent SQLite snapshot using sqlite3.Connection.backup()."""
+    if not dest_path or not isinstance(dest_path, str):
+        raise ValueError("Destination backup path is required.")
+    src_conn = get_db()
+    dst_conn = sqlite3.connect(dest_path, timeout=15)
+    try:
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+        src_conn.close()
+    try:
+        os.chmod(dest_path, 0o600)
+    except Exception:
+        pass
+    return {"path": dest_path, "size_bytes": os.path.getsize(dest_path)}
 
 
 if __name__ == "__main__":

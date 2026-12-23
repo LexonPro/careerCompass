@@ -758,11 +758,22 @@ def _migration_004_phase3_aggregation_quality(conn: sqlite3.Connection):
             cursor.execute("ALTER TABLE sync_logs ADD COLUMN pages_fetched INTEGER DEFAULT 1")
 
 
+def _migration_005_production_indexes(conn: sqlite3.Connection):
+    """Adds composite query indexes for fast Explore pagination, expiration checks, and analytics."""
+    cursor = conn.cursor()
+    if _get_table_columns(cursor, "opportunities"):
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_opp_active_posted ON opportunities(is_active, posted_at DESC, id DESC)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_opp_active_deadline ON opportunities(is_active, deadline, id DESC)")
+    if _get_table_columns(cursor, "applications"):
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_apps_user_created ON applications(user_id, created_at DESC)")
+
+
 MIGRATIONS = [
     (1, "001_discovery_and_applications", _migration_001_discovery_and_applications),
     (2, "002_add_jobicy_himalayas_update_themuse", _migration_002_add_jobicy_himalayas),
     (3, "003_security_rbac_and_isolation", _migration_003_security_rbac_and_isolation),
     (4, "004_phase3_aggregation_quality", _migration_004_phase3_aggregation_quality),
+    (5, "005_production_indexes", _migration_005_production_indexes),
 ]
 
 

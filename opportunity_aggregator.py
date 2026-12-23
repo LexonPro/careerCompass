@@ -418,21 +418,39 @@ def normalize_experience(raw_exp: str = "", title: str = "", description: str = 
     return "Not specified", None, None
 
 
+_GRAD_YEAR_PATTERNS = (
+    re.compile(
+        r"(?:class of|batch of|graduating(?:\s+in)?|graduates?(?:\s+of)?|pass[\s-]?out(?:\s+year|\s+batch)?|passing\s+year|eligible\s+batch(?:es)?)\s*[:\-]?\s*((?:202\d|203\d)(?:\s*(?:,|/|&|\bor\b|\band\b|-|to)\s*(?:202\d|203\d))*)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"((?:202\d|203\d)(?:\s*(?:,|/|&|\bor\b|\band\b)\s*(?:202\d|203\d))*)\s*(?:batch|graduates?|passing\s+out|pass[\s-]?outs?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:b\.?\s*tech|b\.?\s*e\.?|mca|m\.?\s*tech)[^.\n]{0,40}\b(202\d|203\d)\b",
+        re.IGNORECASE,
+    ),
+)
+_PREF_SKILLS_SPLIT_RE = re.compile(
+    r"(?:(?:^|\n)\s*(?:preferred(?:\s+(?:skills|qualifications|requirements|experience))?|nice\s+to\s+have|good\s+to\s+have|bonus(?:\s+(?:skills|points))?|optional\s+skills)\s*[:\-]?|(?:[.;]\s+)(?:preferred(?:\s+(?:skills|qualifications|requirements|experience))?|nice\s+to\s+have|good\s+to\s+have|bonus(?:\s+(?:skills|points))?|optional\s+skills)\s*:)\s*(.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+_YEAR_TOKEN_RE = re.compile(r"\b(20[23]\d)\b")
+
+
 def extract_graduation_years(title: str = "", description: str = "") -> list[int]:
     """
     Extracts explicit graduation / batch year requirements from listing text.
     Returns [] when unknown/unspecified so missing requirements are never fabricated.
     """
-    text = f"{title or ''} \n {description or ''}"
+    text = f"{title or ''} \n {(description or '')[:4000]}"
+    if "202" not in text and "203" not in text:
+        return []
     found = set()
-    patterns = (
-        r"(?:class of|batch of|graduating(?:\s+in)?|graduates?(?:\s+of)?|pass[\s-]?out(?:\s+year|\s+batch)?|passing\s+year|eligible\s+batch(?:es)?)\s*[:\-]?\s*((?:202\d|203\d)(?:\s*(?:,|/|&|\bor\b|\band\b|-|to)\s*(?:202\d|203\d))*)",
-        r"((?:202\d|203\d)(?:\s*(?:,|/|&|\bor\b|\band\b)\s*(?:202\d|203\d))*)\s*(?:batch|graduates?|passing\s+out|pass[\s-]?outs?)\b",
-        r"(?:b\.?\s*tech|b\.?\s*e\.?|mca|m\.?\s*tech)[^.\n]{0,40}\b(202\d|203\d)\b",
-    )
-    for pat in patterns:
-        for m in re.finditer(pat, text, re.IGNORECASE):
-            for y_str in re.findall(r"\b(20[23]\d)\b", m.group(1)):
+    for pat in _GRAD_YEAR_PATTERNS:
+        for m in pat.finditer(text):
+            for y_str in _YEAR_TOKEN_RE.findall(m.group(1)):
                 yr = int(y_str)
                 if 2020 <= yr <= 2035:
                     found.add(yr)
@@ -448,16 +466,16 @@ def split_required_and_preferred_skills(description: str = "", all_skills: list 
     if not skills_list or not description:
         return skills_list, []
 
-    pref_match = re.search(
-        r"(?:(?:^|\n)\s*(?:preferred(?:\s+(?:skills|qualifications|requirements|experience))?|nice\s+to\s+have|good\s+to\s+have|bonus(?:\s+(?:skills|points))?|optional\s+skills)\s*[:\-]?|(?:[.;]\s+)(?:preferred(?:\s+(?:skills|qualifications|requirements|experience))?|nice\s+to\s+have|good\s+to\s+have|bonus(?:\s+(?:skills|points))?|optional\s+skills)\s*:)\s*(.+)",
-        description,
-        re.IGNORECASE | re.DOTALL,
-    )
+    desc_low = description.lower()
+    if not any(k in desc_low for k in ("preferred", "nice to have", "good to have", "bonus", "optional skills")):
+        return skills_list, []
+
+    pref_match = _PREF_SKILLS_SPLIT_RE.search(description)
     if not pref_match:
         return skills_list, []
 
     split_idx = pref_match.start()
-    req_section = description[:split_idx]
+    req_section = description[:split_idx][:4000]
     pref_section = pref_match.group(1)[:2000]
 
     req_extracted = set(parser_engine.extract_skills(req_section))

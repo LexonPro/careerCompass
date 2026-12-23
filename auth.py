@@ -250,7 +250,7 @@ class SlidingWindowRateLimiter:
         self._buckets = defaultdict(deque)
         self._lock = threading.Lock()
 
-    def allow(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
+    def allow(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int, int]:
         now = time.monotonic()
         with self._lock:
             if len(self._buckets) >= self.MAX_BUCKETS and key not in self._buckets:
@@ -268,14 +268,12 @@ class SlidingWindowRateLimiter:
             cutoff = now - window_seconds
             while q and q[0] < cutoff:
                 q.popleft()
-            if not q and key in self._buckets:
-                # Fresh bucket stays lightweight
-                pass
             if len(q) >= limit:
                 retry_after = max(int(window_seconds - (now - q[0])), 1)
-                return False, retry_after
+                return False, retry_after, 0
             q.append(now)
-            return True, 0
+            remaining = max(limit - len(q), 0)
+            return True, 0, remaining
 
     def reset(self):
         with self._lock:
@@ -283,6 +281,96 @@ class SlidingWindowRateLimiter:
 
 
 rate_limiter = SlidingWindowRateLimiter()
+
+
+class OperationalMetrics:
+    """Thread-safe, PII-free in-memory telemetry for production health & monitoring."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._started_at = time.time()
+        self._latencies_ms = deque(maxlen=250)
+        self._counts = defaultdict(int)
+
+    def record_http(self, status_code: int, latency_ms: float):
+        with self._lock:
+            self._counts["requests_total"] += 1
+            if 400 <= status_code < 500:
+                self._counts["http_4xx"] += 1
+                if status_code == 429:
+                    self._counts["rate_limit_429"] += 1
+            elif status_code >= 500:
+                self._counts["http_5xx"] += 1
+            self._latencies_ms.append(round(float(latency_ms), 2))
+
+    def record_event(self, metric_name: str, count: int = 1):
+        with self._lock:
+            self._counts[metric_name] += count
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            lats = sorted(self._latencies_ms)
+            n = len(lats)
+            avg_ms = round(sum(lats) / n, 2) if n else 0.0
+            p95_ms = lats[min(int(0.95 * n), n - 1)] if n else 0.0
+            return {
+                "uptime_seconds": int(time.time() - self._started_at),
+                "requests_total": self._counts["requests_total"],
+                "http_4xx": self._counts["http_4xx"],
+                "http_5xx": self._counts["http_5xx"],
+                "rate_limit_429": self._counts["rate_limit_429"],
+                "resume_analyses_total": self._counts["resume_analyses_total"],
+                "resume_parse_failures": self._counts["resume_parse_failures"],
+                "resume_scanned_rejections": self._counts["resume_scanned_rejections"],
+                "sync_runs_total": self._counts["sync_runs_total"],
+                "sync_source_failures": self._counts["sync_source_failures"],
+                "latency_avg_ms": avg_ms,
+                "latency_p95_ms": p95_ms,
+            }
+
+    def reset(self):
+        with self._lock:
+            self._latencies_ms.clear()
+            self._counts.clear()
+
+
+metrics = OperationalMetrics()
+
+
+def validate_runtime_config(strict: bool = False) -> dict:
+    """Evaluates security and deployment environment flags cleanly without exposing secret values."""
+    prod_mode = os.environ.get("CAREER_COMPASS_PRODUCTION", "0") == "1"
+    debug_on = os.environ.get("FLASK_DEBUG", "0") == "1"
+    env_secret = os.environ.get("CAREER_COMPASS_SECRET_KEY", "").strip()
+    require_env_secret = os.environ.get("CAREER_COMPASS_REQUIRE_ENV_SECRET", "0") == "1"
+    secure_cookies = os.environ.get("CAREER_COMPASS_SECURE_COOKIES", "0") == "1"
+    trust_proxy = os.environ.get("CAREER_COMPASS_TRUST_PROXY", "0") == "1"
+
+    warnings = []
+    errors = []
+
+    if debug_on:
+        msg = "FLASK_DEBUG=1 must not be enabled in production."
+        (errors if prod_mode else warnings).append(msg)
+    if len(env_secret) < 32:
+        msg = "CAREER_COMPASS_SECRET_KEY is not configured via env (falling back to local .flask_secret)."
+        (errors if (prod_mode or require_env_secret) else warnings).append(msg)
+    if not secure_cookies:
+        warnings.append("CAREER_COMPASS_SECURE_COOKIES=0 (enable =1 when serving over HTTPS).")
+
+    if strict and errors:
+        raise RuntimeError("; ".join(errors))
+
+    return {
+        "production_mode": prod_mode,
+        "debug_enabled": debug_on,
+        "env_secret_configured": len(env_secret) >= 32,
+        "secure_cookies": secure_cookies,
+        "trust_proxy": trust_proxy,
+        "scheduler_enabled": os.environ.get("CAREER_COMPASS_DISABLE_SCHEDULER", "0") != "1",
+        "warnings": warnings,
+        "errors": errors,
+    }
 
 
 def rate_limit(bucket_name: str, limit: int = 30, window_seconds: int = 60):
@@ -293,13 +381,24 @@ def rate_limit(bucket_name: str, limit: int = 30, window_seconds: int = 60):
                 return fn(*args, **kwargs)
             client_ip = request.remote_addr or "local"
             key = f"{bucket_name}:{client_ip}"
-            allowed, retry_after = rate_limiter.allow(key, limit, window_seconds)
+            allowed, retry_after, remaining = rate_limiter.allow(key, limit, window_seconds)
             if not allowed:
-                return jsonify({
+                metrics.record_event("rate_limit_blocked")
+                resp = jsonify({
                     "status": "error",
                     "message": f"Too many requests. Please wait {retry_after} seconds and try again.",
                     "retry_after": retry_after,
-                }), 429
-            return fn(*args, **kwargs)
+                })
+                resp.status_code = 429
+                resp.headers["Retry-After"] = str(retry_after)
+                resp.headers["X-RateLimit-Limit"] = str(limit)
+                resp.headers["X-RateLimit-Remaining"] = "0"
+                return resp
+            result = fn(*args, **kwargs)
+            from flask import make_response
+            resp = make_response(result)
+            resp.headers.setdefault("X-RateLimit-Limit", str(limit))
+            resp.headers.setdefault("X-RateLimit-Remaining", str(remaining))
+            return resp
         return wrapper
     return decorator

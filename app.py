@@ -3,8 +3,11 @@ from datetime import datetime, timedelta
 import io
 import os
 import re
+import sqlite3
+import time
+from urllib.parse import urlparse
 
-from flask import Flask, jsonify, render_template, request, Response, session
+from flask import Flask, g, jsonify, render_template, request, Response, session
 
 import ai_chatbot
 import ats_engine
@@ -20,6 +23,9 @@ auth.load_dotenv_if_present(_BASE_DIR)
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 app.secret_key = auth.get_or_create_secret_key(_BASE_DIR)
+if os.environ.get("CAREER_COMPASS_TRUST_PROXY", "0") == "1":
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1)
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB upload limit
 app.config["SESSION_COOKIE_NAME"] = "cc_session"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
@@ -27,6 +33,10 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=24)
 if os.environ.get("CAREER_COMPASS_SECURE_COOKIES", "0") == "1":
     app.config["SESSION_COOKIE_SECURE"] = True
+
+_runtime_cfg = auth.validate_runtime_config(strict=os.environ.get("CAREER_COMPASS_PRODUCTION", "0") == "1")
+for _cfg_warn in _runtime_cfg.get("warnings", []):
+    app.logger.warning("Runtime config warning: %s", _cfg_warn)
 
 # Ensure SQLite DB & migrations are initialized on startup
 database.init_db()
@@ -61,6 +71,7 @@ def _get_or_create_guest_session_token() -> str:
 
 @app.before_request
 def protect_origin_and_csrf():
+    g._req_t0 = time.perf_counter()
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return None
 
@@ -72,6 +83,18 @@ def protect_origin_and_csrf():
         if origin != self_origin and origin not in allowed:
             database.log_audit_event(None, "blocked_cross_origin", "route", request.path, request.remote_addr)
             return jsonify({"status": "error", "message": "Untrusted request origin."}), 403
+    else:
+        referer = (request.headers.get("Referer") or "").strip()
+        if referer:
+            parsed_ref = urlparse(referer)
+            ref_origin = (
+                f"{parsed_ref.scheme}://{parsed_ref.netloc}".rstrip("/")
+                if parsed_ref.scheme and parsed_ref.netloc
+                else ""
+            )
+            if ref_origin and ref_origin != self_origin and ref_origin not in allowed:
+                database.log_audit_event(None, "blocked_cross_referer", "route", request.path, request.remote_addr)
+                return jsonify({"status": "error", "message": "Untrusted request referer."}), 403
 
     csrf_enforced = app.config.get("CSRF_ENABLED", not app.testing)
     if csrf_enforced and (session.get("user_id") or session.get("csrf_token")):
@@ -106,9 +129,14 @@ def apply_security_and_cors_headers(response):
     if os.environ.get("CAREER_COMPASS_SECURE_COOKIES", "0") == "1" or request.is_secure:
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
+    t0 = getattr(g, "_req_t0", None)
+    latency_ms = ((time.perf_counter() - t0) * 1000.0) if t0 is not None else 0.0
+    auth.metrics.record_http(response.status_code, latency_ms)
+
     sensitive_prefixes = (
         "/api/auth", "/api/profile", "/api/applications", "/api/history",
-        "/api/admin", "/api/opportunities/sync",
+        "/api/admin", "/api/opportunities/sync", "/api/analyze",
+        "/api/opportunities/recommended", "/api/health", "/health",
     )
     if request.path.startswith(sensitive_prefixes):
         response.headers["Cache-Control"] = "no-store, private"
@@ -148,6 +176,15 @@ def handle_server_error(_err):
     if request.path.startswith("/api/"):
         return jsonify({"status": "error", "message": "Internal server error."}), 500
     return "Internal server error.", 500
+
+
+@app.errorhandler(sqlite3.Error)
+def handle_database_error(err):
+    auth.metrics.record_event("db_errors_total")
+    app.logger.error("Database failure (%s) on %s", type(err).__name__, request.path)
+    if request.path.startswith("/api/"):
+        return jsonify({"status": "error", "message": "Service temporarily unavailable due to a database error."}), 503
+    return "Service temporarily unavailable.", 503
 
 
 @app.route("/")
@@ -367,6 +404,10 @@ def analyze_resume():
                 extraction_info = parser_engine.inspect_and_extract_file(file)
                 resume_text = extraction_info["text"]
             except ValueError as ve:
+                auth.metrics.record_event("resume_parse_failures")
+                msg_lower = str(ve).lower()
+                if "scanned" in msg_lower or "ocr" in msg_lower:
+                    auth.metrics.record_event("resume_scanned_rejections")
                 return jsonify({"status": "error", "message": str(ve)}), 400
         elif raw_text_input:
             resume_text = raw_text_input
@@ -473,10 +514,12 @@ def analyze_resume():
             session_token=guest_tok,
         )
         response_data["scan_id"] = scan_id
+        auth.metrics.record_event("resume_analyses_total")
 
         return jsonify(response_data)
 
     except Exception as e:
+        auth.metrics.record_event("resume_parse_failures")
         app.logger.error("Error analyzing resume (%s)", type(e).__name__)
         return jsonify({"status": "error", "message": "Unable to process resume at this time."}), 500
 
@@ -812,6 +855,46 @@ def sync_status_route():
 def admin_audit_logs_route():
     logs = database.get_audit_logs(limit=100)
     return jsonify({"status": "success", "audit_logs": logs}), 200
+
+
+@app.route("/health", methods=["GET"])
+@app.route("/api/health", methods=["GET"])
+def health_check_route():
+    db_health = database.check_database_health()
+    ok = bool(db_health.get("ok"))
+    return jsonify({
+        "status": "healthy" if ok else "degraded",
+        "database": {"ok": ok, "latency_ms": db_health.get("latency_ms")},
+        "uptime_seconds": auth.metrics.snapshot().get("uptime_seconds", 0),
+    }), (200 if ok else 503)
+
+
+@app.route("/api/admin/health", methods=["GET"])
+@auth.admin_required
+def admin_health_route():
+    db_health = database.check_database_health()
+    sync_summary = database.get_sync_status(include_sensitive=True)
+    cfg = auth.validate_runtime_config(strict=False)
+    sources = sync_summary.get("sources") or []
+    failing_sources = [
+        {"id": s["id"], "name": s["name"], "last_error": s.get("last_error")}
+        for s in sources
+        if s.get("last_sync_status") == "failed"
+    ]
+    last_sync_times = [s.get("last_success_at") for s in sources if s.get("last_success_at")]
+    return jsonify({
+        "status": "success" if db_health.get("ok") else "degraded",
+        "database": db_health,
+        "metrics": auth.metrics.snapshot(),
+        "aggregation": {
+            "active_opportunities": sync_summary.get("active_opportunities", 0),
+            "total_opportunities": sync_summary.get("total_opportunities", 0),
+            "automated_sources": sum(1 for s in sources if s.get("integration_mode") != "external_search"),
+            "failing_sources": failing_sources,
+            "last_successful_sync": max(last_sync_times) if last_sync_times else None,
+        },
+        "runtime_config": cfg,
+    }), (200 if db_health.get("ok") else 503)
 
 
 # ==========================================

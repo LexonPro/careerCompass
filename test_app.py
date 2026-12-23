@@ -1995,6 +1995,237 @@ class CareerCompassFullTestSuite(unittest.TestCase):
         self.assertEqual(client_b.get(f"/api/history/{scan_id_a}").status_code, 404)
         self.assertEqual(client_b.delete(f"/api/history/{scan_id_a}").status_code, 404)
 
+    def test_18_phase5_production_readiness(self):
+        """Phase 5: Security hardening, DB WAL/backup/indexes, reliability, monitoring, and config validation."""
+        import sqlite3
+        import time
+
+        # 1 & 2. Auth security flags & authorization boundaries
+        self.assertTrue(app.config.get("SESSION_COOKIE_HTTPONLY"))
+        self.assertEqual(app.config.get("SESSION_COOKIE_SAMESITE"), "Lax")
+        hashed = auth.hash_password("StrongPass!2026")
+        self.assertTrue(auth.verify_password_constant_time({"password_hash": hashed}, "StrongPass!2026"))
+        self.assertFalse(auth.verify_password_constant_time({"password_hash": hashed}, "WrongPass!2026"))
+        self.assertFalse(auth.verify_password_constant_time(None, "StrongPass!2026"))
+
+        anon = app.test_client()
+        self.assertEqual(anon.get("/api/admin/health").status_code, 401)
+        std_client = app.test_client()
+        self._register_and_login(std_client, "phase5_std@example.com", "Standard User")
+        self.assertEqual(std_client.get("/api/admin/health").status_code, 403)
+        self.assertEqual(std_client.post("/api/opportunities/sync").status_code, 403)
+
+        admin_email = "phase5_admin@example.com"
+        with patch.dict(os.environ, {"CAREER_COMPASS_ADMIN_EMAILS": admin_email}):
+            admin_client = app.test_client()
+            self._register_and_login(admin_client, admin_email, "Admin Ops")
+            adm_health = admin_client.get("/api/admin/health")
+            self.assertEqual(adm_health.status_code, 200)
+            adm_data = json.loads(adm_health.data)
+            self.assertEqual(adm_data["status"], "success")
+            self.assertGreaterEqual(adm_data["database"]["schema_version"], 5)
+            self.assertIn("latency_p95_ms", adm_data["metrics"])
+
+        # 3. Anonymous data isolation check
+        anon_a = app.test_client()
+        anon_b = app.test_client()
+        r_anon = anon_a.post(
+            "/api/analyze",
+            data={"target_role": "Backend Engineer", "resume_text": "Python FastAPI PostgreSQL Docker Kubernetes backend service architecture."},
+        )
+        self.assertEqual(r_anon.status_code, 200)
+        anon_scan_id = json.loads(r_anon.data)["scan_id"]
+        self.assertEqual(anon_b.get(f"/api/history/{anon_scan_id}").status_code, 404)
+        self.assertEqual(anon_b.delete(f"/api/history/{anon_scan_id}").status_code, 404)
+
+        # 4. Origin, Referer & CSRF protection
+        orig_csrf = app.config.get("CSRF_ENABLED")
+        app.config["CSRF_ENABLED"] = True
+        try:
+            csrf_token = json.loads(std_client.get("/api/auth/csrf").data)["csrf_token"]
+            bad_origin = std_client.post(
+                "/api/applications",
+                json={"company": "Acme", "position": "Intern"},
+                headers={"Origin": "https://evil.example", "X-CSRF-Token": csrf_token},
+            )
+            self.assertEqual(bad_origin.status_code, 403)
+
+            bad_referer = std_client.post(
+                "/api/applications",
+                json={"company": "Acme", "position": "Intern"},
+                headers={"Referer": "https://evil.example/phish", "X-CSRF-Token": csrf_token},
+            )
+            self.assertEqual(bad_referer.status_code, 403)
+
+            missing_csrf = std_client.post("/api/applications", json={"company": "Acme", "position": "Intern"})
+            self.assertEqual(missing_csrf.status_code, 403)
+
+            good_csrf = std_client.post(
+                "/api/applications",
+                json={"company": "Acme", "position": "Platform Intern"},
+                headers={"X-CSRF-Token": csrf_token},
+            )
+            self.assertEqual(good_csrf.status_code, 201)
+        finally:
+            if orig_csrf is None:
+                app.config.pop("CSRF_ENABLED", None)
+            else:
+                app.config["CSRF_ENABLED"] = orig_csrf
+
+        # 5. Rate limiting & Retry-After / X-RateLimit-* headers
+        auth.rate_limiter.reset()
+        try:
+            with patch.dict(os.environ, {"CAREER_COMPASS_ENFORCE_RATE_LIMIT": "1"}):
+                for idx in range(20):
+                    r_rl = std_client.post("/api/auth/login", json={"email": f"nope{idx}@example.com", "password": "wrong"})
+                    self.assertEqual(r_rl.status_code, 401)
+                    self.assertIn("X-RateLimit-Limit", r_rl.headers)
+                r_blocked = std_client.post("/api/auth/login", json={"email": "blocked@example.com", "password": "wrong"})
+                self.assertEqual(r_blocked.status_code, 429)
+                self.assertIn("Retry-After", r_blocked.headers)
+                self.assertEqual(r_blocked.headers.get("X-RateLimit-Remaining"), "0")
+        finally:
+            auth.rate_limiter.reset()
+
+        # 6. Malformed API requests (400 JSON without stack trace)
+        bad_json = std_client.post("/api/applications", data="{broken-json", content_type="application/json")
+        self.assertEqual(bad_json.status_code, 400)
+        self.assertEqual(json.loads(bad_json.data)["status"], "error")
+        bad_win = std_client.get("/api/applications/analytics?window=invalid")
+        self.assertEqual(bad_win.status_code, 400)
+
+        # 7. Malicious / mismatched file uploads
+        spoof_pdf = std_client.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"<html><script>alert(1)</script></html>"), "fake.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(spoof_pdf.status_code, 400)
+        spoof_docx = std_client.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"not a zip archive"), "fake.docx")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(spoof_docx.status_code, 400)
+
+        # 8 & 9. DB WAL mode, indexes, migration v5, backup snapshot & sqlite3.Error 503 handler
+        db_health = database.check_database_health()
+        self.assertTrue(db_health["ok"])
+        self.assertEqual(db_health["journal_mode"], "wal")
+        self.assertGreaterEqual(db_health["schema_version"], 5)
+
+        fd_bak, bak_path = tempfile.mkstemp(suffix=".db.bak")
+        os.close(fd_bak)
+        try:
+            bak_info = database.backup_database(bak_path)
+            self.assertGreater(bak_info["size_bytes"], 0)
+            bak_conn = sqlite3.connect(bak_path)
+            self.assertEqual(bak_conn.execute("PRAGMA quick_check(1)").fetchone()[0].lower(), "ok")
+            bak_conn.close()
+        finally:
+            if os.path.exists(bak_path):
+                os.remove(bak_path)
+
+        with patch("database.query_opportunities", side_effect=sqlite3.OperationalError("simulated lock")):
+            db_fail_resp = std_client.get("/api/opportunities")
+            self.assertEqual(db_fail_resp.status_code, 503)
+            fail_body = json.loads(db_fail_resp.data)
+            self.assertEqual(fail_body["status"], "error")
+            self.assertNotIn("Traceback", fail_body["message"])
+            self.assertNotIn("simulated lock", fail_body["message"])
+
+        # 10 & 11. External timeout handling + failure isolation during sync
+        timeout_url = "https://api.example.com/jobs?api_key=TOPSECRET_TOKEN"
+        sanitized_url = sync_service._sanitize_error_text(f"ReadTimeout connecting to {timeout_url}")
+        self.assertNotIn("TOPSECRET_TOKEN", sanitized_url)
+        self.assertNotIn("api_key=", sanitized_url)
+        sanitized_tok = sync_service._sanitize_error_text("Auth failed with api_key=TOPSECRET_TOKEN")
+        self.assertNotIn("TOPSECRET_TOKEN", sanitized_tok)
+        self.assertIn("[REDACTED]", sanitized_tok)
+
+        import requests as _req
+        with patch.object(sync_service.requests, "get", side_effect=_req.exceptions.Timeout("Upstream timed out")), \
+             patch("sync_service.time.sleep", return_value=None):
+            res_fail = sync_service.sync_source("remotive")
+            self.assertEqual(res_fail["status"], "failed")
+            self.assertIn("timed out", res_fail["error"].lower())
+
+        # 12. Pagination & indexed performance across 300+ records + EXPLAIN QUERY PLAN check
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn = database.get_db()
+        base_rows = []
+        for idx in range(300):
+            ts = (datetime.now(timezone.utc) - timedelta(minutes=idx)).isoformat()
+            base_rows.append((
+                f"Backend Software Intern {idx}",
+                f"backend software intern {idx}",
+                f"ScaleCorp {idx % 12}",
+                "Internship",
+                "Remote",
+                "Bengaluru",
+                "Software Engineering",
+                '["python", "sql"]',
+                f"https://example.org/listing/{idx}",
+                f"https://example.org/apply/{idx}",
+                "greenhouse",
+                "Greenhouse",
+                ts,
+                ts,
+                1,
+                "active",
+                "verified",
+                f"loadtest-opp-{idx}",
+                ts,
+                f"loadtest-key-{idx}",
+            ))
+        conn.executemany(
+            """INSERT INTO opportunities (
+                title, normalized_title, company_name, employment_type, work_mode, location, domain,
+                required_skills, original_listing_url, application_url, source_id, source_name, posted_at,
+                last_synced_at, is_active, lifecycle_status, verification_status, external_id, first_seen_at, dedup_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            base_rows,
+        )
+        plan_rows = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM opportunities WHERE is_active = 1 ORDER BY posted_at DESC, id DESC LIMIT 20 OFFSET 40"
+        ).fetchall()
+        conn.commit()
+        conn.close()
+        plan_text = " ".join(str(r[-1]) for r in plan_rows).upper()
+        self.assertNotIn("TEMP B-TREE", plan_text)
+
+        t0 = time.perf_counter()
+        p_resp = std_client.get("/api/opportunities?page=3&page_size=20")
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertEqual(p_resp.status_code, 200)
+        p_data = json.loads(p_resp.data)
+        self.assertEqual(len(p_data["opportunities"]), 20)
+        self.assertGreaterEqual(p_data["total"], 300)
+        self.assertLess(elapsed_ms, 500.0)
+
+        # 13. Runtime production config validation
+        with patch.dict(os.environ, {"CAREER_COMPASS_PRODUCTION": "1", "FLASK_DEBUG": "1", "CAREER_COMPASS_SECRET_KEY": ""}):
+            with self.assertRaises(RuntimeError):
+                auth.validate_runtime_config(strict=True)
+        with patch.dict(os.environ, {
+            "CAREER_COMPASS_PRODUCTION": "1",
+            "FLASK_DEBUG": "0",
+            "CAREER_COMPASS_SECRET_KEY": "a" * 64,
+            "CAREER_COMPASS_SECURE_COOKIES": "1",
+        }):
+            ok_cfg = auth.validate_runtime_config(strict=True)
+            self.assertTrue(ok_cfg["production_mode"])
+            self.assertEqual(ok_cfg["errors"], [])
+
+        # 14. Public health endpoint returns clean, secret-free readiness & Cache-Control: no-store
+        pub_h = anon.get("/health")
+        self.assertEqual(pub_h.status_code, 200)
+        self.assertIn("no-store", pub_h.headers.get("Cache-Control", ""))
+        pub_json = json.loads(pub_h.data)
+        self.assertEqual(pub_json["status"], "healthy")
+        self.assertNotIn("runtime_config", pub_json)
+        self.assertNotIn("users", pub_json)
+
 
 if __name__ == "__main__":
     unittest.main()
