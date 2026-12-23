@@ -134,6 +134,10 @@ Performs pre-ranking eligibility filtering, deduplication, paginated candidate r
 - **Views & Persistence**: Kanban board with drag-and-drop + inline status selector, sortable/searchable Table view, full edit modal (deadlines, assessment/interview/follow-up dates, recruiter details, offer notes), immutable `application_status_history`, and UTF-8 BOM CSV export with formula-injection prefix neutralization (`=`, `+`, `-`, `@`, `\t`, `\r`).
 - **Analytics Windows**: `7d`, `30d`, `90d`, and `all` calculating funnel counts, status/source/type breakdowns, daily timeline counts, upcoming events, and conversion rates (withheld when submitted count `< 3` to prevent misleading rates).
 
+### 4.6 Frontend Architecture & Accessibility (`templates/index.html`, `static/css/style.css`, `static/js/app.js`)
+- **Design System & Themes**: Built in responsive Vanilla ES6 + CSS custom properties supporting Graphite Dark and Light modes with restrained surfaces, strict CSP compliance (zero inline handlers or `<script>` tags), skip-to-content navigation, arrow-key tab navigation, focus-visible indicators, and `Escape` modal dismissal.
+- **Transparency & Completeness Surfacing**: Overview and Preferences display real profile completeness progress; Resume Analyzer surfaces extracted education, detected vs missing sections, categorized skills, provenance metadata, all 5 weighted scorecard breakdowns, and toggleable calculation formulas; Explore displays eligibility pills, skill gap chips, and verification/lifecycle status badges.
+
 ---
 
 ## 5. Database Schema & Migrations (`migrations.py`)

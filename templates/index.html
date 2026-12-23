@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
+    <a href="#mainContent" class="skip-link">Skip to main content</a>
 
     <div class="app-shell">
         <!-- Mobile Sidebar Backdrop -->
@@ -98,7 +99,7 @@
             </header>
 
             <!-- Main Content Container -->
-            <main class="container">
+            <main class="container" id="mainContent" tabindex="-1">
 
                 <!-- Tab Panel 0: Overview Dashboard -->
                 <div id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
@@ -135,6 +136,23 @@
                             <div class="kpi-subtext" id="ovUpcomingSub">Scheduled interviews and assessments</div>
                         </div>
                     </div>
+
+                    <section id="ovCompletenessCard" class="surface-card completeness-card" aria-labelledby="ovCompletenessHeading">
+                        <div class="completeness-head">
+                            <div>
+                                <h2 id="ovCompletenessHeading" class="card-title">Candidate profile completeness</h2>
+                                <p id="ovCompletenessSub" class="role-hint">Complete preferences to unlock accurate, eligibility-checked opportunity matching</p>
+                            </div>
+                            <div class="completeness-right">
+                                <span id="ovCompletenessPct" class="completeness-pct tabular">0%</span>
+                                <button type="button" class="btn-secondary btn-sm" id="ovCompleteProfileBtn">Edit preferences</button>
+                            </div>
+                        </div>
+                        <div class="progress-track completeness-track" aria-hidden="true">
+                            <div class="progress-fill" id="ovCompletenessBar" style="width: 0%;"></div>
+                        </div>
+                        <div id="ovCompletenessChecklist" class="completeness-checklist"></div>
+                    </section>
 
                     <div class="overview-asymmetric-grid">
                         <div class="surface-card">
@@ -262,7 +280,7 @@
 
                         <div class="score-overview-grid">
                             <div class="surface-card score-card">
-                                <div class="score-label">ATS match score</div>
+                                <div class="score-label">Job compatibility</div>
                                 <div class="gauge-container">
                                     <svg class="gauge-svg" width="144" height="144" viewBox="0 0 150 150" aria-hidden="true">
                                         <circle class="gauge-bg" cx="75" cy="75" r="60"/>
@@ -270,11 +288,11 @@
                                     </svg>
                                     <div class="gauge-text tabular" id="atsScoreValue">0%</div>
                                 </div>
-                                <div class="role-hint">Format and keyword alignment</div>
+                                <div class="role-hint">Target role and JD keyword alignment</div>
                             </div>
 
                             <div class="surface-card score-card">
-                                <div class="score-label">Career readiness</div>
+                                <div class="score-label">Resume quality</div>
                                 <div class="gauge-container">
                                     <svg class="gauge-svg" width="144" height="144" viewBox="0 0 150 150" aria-hidden="true">
                                         <circle class="gauge-bg" cx="75" cy="75" r="60"/>
@@ -282,7 +300,7 @@
                                     </svg>
                                     <div class="gauge-text tabular" id="readinessScoreValue">0%</div>
                                 </div>
-                                <div class="role-hint">Composite technical and impact score</div>
+                                <div class="role-hint">Structure, clarity, and evidence quality</div>
                             </div>
 
                             <div class="surface-card">
@@ -303,6 +321,53 @@
                                     <div class="scorecard-header"><span>Document structure</span><span class="tabular" id="scoreStructVal">0%</span></div>
                                     <div class="progress-track"><div class="progress-fill" id="barStruct"></div></div>
                                 </div>
+                            </div>
+                        </div>
+
+                        <div class="surface-card methodology-card" id="scoreMethodologyBox">
+                            <div class="label-row methodology-head">
+                                <div>
+                                    <h3 class="card-title">Transparent score breakdown &amp; methodology</h3>
+                                    <p id="methodologyDisclaimer" class="role-hint">Estimated heuristic evaluation — does not guarantee employer ATS shortlisting</p>
+                                </div>
+                                <button type="button" class="btn-secondary btn-sm" id="toggleMethodologyBtn" aria-expanded="false" aria-controls="scoreMethodologyPanel">View formula &amp; weights</button>
+                            </div>
+                            <div id="methodologyComponents" class="methodology-components"></div>
+                            <div id="methodologyMissingInfo" class="methodology-missing" hidden></div>
+                            <div id="scoreMethodologyPanel" class="methodology-panel" hidden>
+                                <div id="methodologyFormulas" class="methodology-formulas"></div>
+                            </div>
+                        </div>
+
+                        <div class="surface-card candidate-intel-card" id="candidateIntelCard">
+                            <div class="label-row" style="margin-bottom: 14px;">
+                                <div>
+                                    <h3 class="card-title">Extracted candidate structure &amp; evidence</h3>
+                                    <p class="role-hint">Structured parser output extracted directly from your document (no fabricated fields)</p>
+                                </div>
+                                <span id="intelProvenanceBadge" class="compact-pill">Plain text</span>
+                            </div>
+                            <div class="intel-grid">
+                                <div class="intel-box">
+                                    <h4 class="sub-heading">Education</h4>
+                                    <div id="intelEducationBody" class="intel-body"></div>
+                                </div>
+                                <div class="intel-box">
+                                    <h4 class="sub-heading">Detected sections</h4>
+                                    <div id="intelSectionsBody" class="skills-container"></div>
+                                </div>
+                                <div class="intel-box">
+                                    <h4 class="sub-heading">Experience &amp; projects</h4>
+                                    <div id="intelExperienceBody" class="intel-body"></div>
+                                </div>
+                                <div class="intel-box">
+                                    <h4 class="sub-heading">Certifications</h4>
+                                    <div id="intelCertsBody" class="intel-body"></div>
+                                </div>
+                            </div>
+                            <div class="intel-categories-wrap">
+                                <h4 class="sub-heading" style="margin-bottom: 8px;">Categorized technical skills</h4>
+                                <div id="intelCategorizedSkills" class="intel-categories-grid"></div>
                             </div>
                         </div>
 
@@ -860,6 +925,18 @@
                     </div>
 
                     <div id="profileAuthenticatedArea" class="surface-card" hidden>
+                        <div class="completeness-inline-card" id="profCompletenessWrap">
+                            <div class="completeness-head">
+                                <div>
+                                    <h3 class="card-title">Profile completeness</h3>
+                                    <p id="profCompletenessHints" class="role-hint">Your profile powers eligibility checks and personalized matches</p>
+                                </div>
+                                <span id="profCompletenessPct" class="completeness-pct tabular">0%</span>
+                            </div>
+                            <div class="progress-track completeness-track" aria-hidden="true">
+                                <div class="progress-fill" id="profCompletenessBar" style="width: 0%;"></div>
+                            </div>
+                        </div>
                         <div id="profileStatusBanner" class="info-banner" hidden role="status"></div>
                         <form id="profileForm">
                             <div class="form-grid">

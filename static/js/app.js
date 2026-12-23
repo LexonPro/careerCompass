@@ -87,6 +87,104 @@ document.addEventListener('DOMContentLoaded', () => {
         return `Posted ${postedAt.slice(0, 10)}`;
     }
 
+    function renderVerificationBadge(opp) {
+        const ls = String(opp?.lifecycle_status || '').toLowerCase();
+        const vs = String(opp?.verification_status || '').toLowerCase();
+        if (ls === 'failed_verification' || vs === 'failed_verification') {
+            return '<span class="badge badge-danger-soft" title="Upstream source failed verification recently; confirm before applying">Re-verification failed</span>';
+        }
+        if (ls === 'unverified' || vs === 'stale' || vs === 'unverified') {
+            return '<span class="badge badge-unverified" title="Listing has not been re-verified recently">Unverified</span>';
+        }
+        if (vs === 'verified') {
+            return '<span class="badge badge-verified" title="Confirmed active from upstream source">Verified</span>';
+        }
+        return '';
+    }
+
+    function renderEligibilityBadge(rec) {
+        const st = String(rec?.eligibility_status || '').toLowerCase();
+        if (st === 'eligible') {
+            return '<span class="badge badge-verified" title="Known eligibility requirements satisfied">Eligible</span>';
+        }
+        if (st === 'eligible_unverified') {
+            const notes = (rec.eligibility_notes || []).join('; ');
+            return `<span class="badge badge-unverified" title="${escapeHTML(notes || 'Some listing requirements were not specified')}">Verify reqs</span>`;
+        }
+        return '';
+    }
+
+    function computeProfileCompleteness() {
+        if (!currentUser || !currentProfile) {
+            return {
+                pct: 0,
+                signedIn: false,
+                checks: [
+                    { label: 'Sign in', done: false },
+                    { label: 'Target roles', done: false },
+                    { label: 'Skills', done: false },
+                    { label: 'Grad year', done: false },
+                    { label: 'Locations', done: false },
+                    { label: 'Work mode', done: false },
+                ],
+                missingLabels: ['Sign in to save preferences & resume skills'],
+            };
+        }
+        const checks = [
+            { label: 'Full name', done: Boolean((currentUser.full_name || '').trim()) },
+            { label: 'Graduation year', done: Boolean(currentProfile.graduation_year) },
+            { label: 'Target roles', done: (currentProfile.preferred_roles || []).length > 0 },
+            { label: 'Preferred domains', done: (currentProfile.preferred_domains || []).length > 0 },
+            { label: 'Technical skills', done: (currentProfile.resume_skills || []).length > 0 },
+            { label: 'Locations', done: (currentProfile.preferred_locations || []).length > 0 },
+            { label: 'Employment type', done: (currentProfile.preferred_employment_types || []).length > 0 },
+            { label: 'Work mode', done: (currentProfile.preferred_work_modes || []).length > 0 },
+        ];
+        const doneCount = checks.filter(c => c.done).length;
+        const pct = Math.round((doneCount / checks.length) * 100);
+        return {
+            pct,
+            signedIn: true,
+            checks,
+            missingLabels: checks.filter(c => !c.done).map(c => c.label),
+        };
+    }
+
+    function updateProfileCompletenessUI() {
+        const comp = computeProfileCompleteness();
+        const ovPct = document.getElementById('ovCompletenessPct');
+        const ovBar = document.getElementById('ovCompletenessBar');
+        const ovSub = document.getElementById('ovCompletenessSub');
+        const ovChecklist = document.getElementById('ovCompletenessChecklist');
+        const ovBtn = document.getElementById('ovCompleteProfileBtn');
+        if (ovPct) ovPct.textContent = `${comp.pct}%`;
+        if (ovBar) ovBar.style.width = `${comp.pct}%`;
+        if (ovSub) {
+            ovSub.textContent = !comp.signedIn
+                ? 'Sign in or analyze a resume to build your match profile'
+                : (comp.missingLabels.length === 0
+                    ? 'Profile complete — eligibility filters and skill matching active'
+                    : `Add ${comp.missingLabels.slice(0, 3).join(', ')} for stronger recommendations`);
+        }
+        if (ovBtn) ovBtn.textContent = comp.signedIn ? 'Edit preferences' : 'Sign in';
+        if (ovChecklist) {
+            ovChecklist.innerHTML = comp.checks.map(c =>
+                `<span class="check-pill ${c.done ? 'check-pill-done' : ''}">${c.done ? SVG_ICON.check + ' ' : ''}${escapeHTML(c.label)}</span>`
+            ).join('');
+        }
+
+        const prPct = document.getElementById('profCompletenessPct');
+        const prBar = document.getElementById('profCompletenessBar');
+        const prHints = document.getElementById('profCompletenessHints');
+        if (prPct) prPct.textContent = `${comp.pct}%`;
+        if (prBar) prBar.style.width = `${comp.pct}%`;
+        if (prHints) {
+            prHints.textContent = comp.missingLabels.length === 0
+                ? 'All preference categories completed for opportunity matching.'
+                : `Missing: ${comp.missingLabels.join(', ')}`;
+        }
+    }
+
     const SVG_ICON = {
         check: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
         arrowRight: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>',
@@ -294,6 +392,10 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('dashGoExploreBtn')?.addEventListener('click', () => switchTab(document.getElementById('tab-explore')));
     document.getElementById('ovViewAllExploreBtn')?.addEventListener('click', () => switchTab(document.getElementById('tab-explore')));
     document.getElementById('ovViewAllAppsBtn')?.addEventListener('click', () => switchTab(document.getElementById('tab-applications')));
+    document.getElementById('ovCompleteProfileBtn')?.addEventListener('click', () => {
+        if (!currentUser) openAuthModal('login');
+        else switchTab(document.getElementById('tab-profile'));
+    });
 
     // ==========================================
     // AUTHENTICATION MODAL & SESSION MANAGEMENT
@@ -397,6 +499,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (syncModalBtn) syncModalBtn.hidden = !isAdmin;
         if (syncBtn) syncBtn.hidden = !isAdmin;
         syncAuthGates();
+        updateProfileCompletenessUI();
     }
 
     function syncAuthGates() {
@@ -469,6 +572,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // ==========================================
 
     async function loadDashboardOverview() {
+        updateProfileCompletenessUI();
         try {
             const [histRes, srcRes, recRes] = await Promise.all([
                 fetch('/api/history'),
@@ -559,7 +663,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="compact-list-title">${escapeHTML(r.title)} · ${escapeHTML(r.company_name)}</div>
                     <div class="compact-list-sub">${escapeHTML((r.match_reasons || []).slice(0, 2).join(' · '))}</div>
                 </div>
-                <button type="button" class="btn-secondary btn-sm ov-open-opp-btn" data-id="${escapeHTML(r.id)}">View</button>
+                <div style="display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                    <span class="compact-pill">Est. ${escapeHTML(r.match_score)}%</span>
+                    <button type="button" class="btn-secondary btn-sm ov-open-opp-btn" data-id="${escapeHTML(r.id)}">View</button>
+                </div>
             </div>
         `).join('') + (disclaimer ? `<div class="role-hint">${escapeHTML(disclaimer)}</div>` : '');
 
@@ -627,8 +734,29 @@ document.addEventListener('DOMContentLoaded', () => {
 
     targetRoleSelect?.addEventListener('change', updateRoleHint);
 
-    function updateDropzoneUI(fileName) {
-        dropzoneText.innerHTML = `<span class="positive-text">${SVG_ICON.check}</span> Selected file: <strong>${escapeHTML(fileName)}</strong>`;
+    function updateDropzoneUI(fileOrName) {
+        hideAnalyzeError();
+        if (fileOrName && typeof fileOrName === 'object') {
+            const name = fileOrName.name || 'resume';
+            const sizeBytes = Number(fileOrName.size || 0);
+            const ext = name.includes('.') ? '.' + name.split('.').pop().toLowerCase() : '';
+            if (!['.pdf', '.docx', '.txt'].includes(ext)) {
+                resetDropzoneUI();
+                showAnalyzeError('Unsupported file format. Please upload a PDF, DOCX, or TXT resume.');
+                return;
+            }
+            if (sizeBytes > 10 * 1024 * 1024) {
+                resetDropzoneUI();
+                showAnalyzeError('Selected file exceeds the 10 MB limit.');
+                return;
+            }
+            const sizeText = sizeBytes >= 1024 * 1024
+                ? `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                : `${Math.max(1, Math.round(sizeBytes / 1024))} KB`;
+            dropzoneText.innerHTML = `<span class="positive-text">${SVG_ICON.check}</span> Selected: <strong>${escapeHTML(name)}</strong> <span class="compact-pill">${escapeHTML(sizeText)}</span>`;
+        } else {
+            dropzoneText.innerHTML = `<span class="positive-text">${SVG_ICON.check}</span> Selected file: <strong>${escapeHTML(String(fileOrName || ''))}</strong>`;
+        }
         if (clearFileBtn) clearFileBtn.hidden = false;
     }
 
@@ -653,11 +781,11 @@ document.addEventListener('DOMContentLoaded', () => {
             dropzone.classList.remove('dragover');
             if (e.dataTransfer.files.length > 0) {
                 fileInput.files = e.dataTransfer.files;
-                updateDropzoneUI(fileInput.files[0].name);
+                updateDropzoneUI(fileInput.files[0]);
             }
         });
         fileInput.addEventListener('change', () => {
-            if (fileInput.files.length > 0) updateDropzoneUI(fileInput.files[0].name);
+            if (fileInput.files.length > 0) updateDropzoneUI(fileInput.files[0]);
             else resetDropzoneUI();
         });
     }
@@ -687,7 +815,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 currentAnalysisData = data;
                 renderDashboard(data);
                 dashboard.classList.remove('dashboard-hidden');
-                dashboard.scrollIntoView({ behavior: 'smooth' });
+                dashboard.scrollIntoView({ behavior: 'auto', block: 'start' });
                 loadHistory();
                 if (currentUser) refreshAuthState();
             } else {
@@ -699,6 +827,24 @@ document.addEventListener('DOMContentLoaded', () => {
             submitBtn.disabled = false;
             submitBtn.textContent = 'Analyze resume';
         }
+    });
+
+    let pendingSwitchRole = '';
+    document.getElementById('switchRoleBtn')?.addEventListener('click', () => {
+        if (!pendingSwitchRole || !targetRoleSelect) return;
+        targetRoleSelect.value = pendingSwitchRole;
+        updateRoleHint();
+        analyzeForm?.dispatchEvent(new Event('submit', { cancelable: true }));
+    });
+
+    const toggleMethodologyBtn = document.getElementById('toggleMethodologyBtn');
+    const scoreMethodologyPanel = document.getElementById('scoreMethodologyPanel');
+    toggleMethodologyBtn?.addEventListener('click', () => {
+        if (!scoreMethodologyPanel) return;
+        const willShow = scoreMethodologyPanel.hidden;
+        scoreMethodologyPanel.hidden = !willShow;
+        toggleMethodologyBtn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+        toggleMethodologyBtn.textContent = willShow ? 'Hide formula & weights' : 'View formula & weights';
     });
 
     function renderDashboard(data) {
@@ -741,29 +887,172 @@ document.addEventListener('DOMContentLoaded', () => {
             if (switchRoleBtn) {
                 const canSwitch = ml.predicted_role !== data.target_role &&
                     Array.from(targetRoleSelect.options).some(o => o.value === ml.predicted_role);
+                pendingSwitchRole = canSwitch ? ml.predicted_role : '';
                 switchRoleBtn.hidden = !canSwitch;
-                switchRoleBtn.onclick = () => {
-                    targetRoleSelect.value = ml.predicted_role;
-                    updateRoleHint();
-                    analyzeForm.dispatchEvent(new Event('submit', { cancelable: true }));
-                };
             }
         } else {
             document.getElementById('mlPredictedRoleText').textContent = `Target category: ${data.target_role}`;
             document.getElementById('mlConfidenceText').textContent = 'N/A';
             if (topProbsEl) topProbsEl.innerHTML = '';
+            pendingSwitchRole = '';
             if (switchRoleBtn) switchRoleBtn.hidden = true;
         }
 
         const sc = data.scorecard || {};
         requestAnimationFrame(() => {
-            setGaugeValue('atsGauge', 'atsScoreValue', data.ats_score);
-            setGaugeValue('readinessGauge', 'readinessScoreValue', data.readiness_score);
+            setGaugeValue('atsGauge', 'atsScoreValue', data.job_compatibility_score ?? data.ats_score);
+            setGaugeValue('readinessGauge', 'readinessScoreValue', data.resume_quality_score ?? data.readiness_score);
             setProgressBar('barTech', 'scoreTechVal', sc.technical_alignment ?? 0);
             setProgressBar('barRead', 'scoreReadVal', sc.ats_readability ?? 0);
             setProgressBar('barImpact', 'scoreImpactVal', sc.impact_metrics ?? 0);
             setProgressBar('barStruct', 'scoreStructVal', sc.structure_formatting ?? 0);
         });
+
+        // Phase 4 Score Breakdown & Methodology Disclosure
+        const sb = data.score_breakdown || {};
+        const sm = data.score_methodology || {};
+        const methDiscEl = document.getElementById('methodologyDisclaimer');
+        if (methDiscEl && sm.disclaimer) methDiscEl.textContent = sm.disclaimer;
+
+        const compEl = document.getElementById('methodologyComponents');
+        if (compEl) {
+            const comps = (sb && typeof sb.components === 'object' && sb.components) ? sb.components : sb;
+            const formatDetailText = (key, raw) => {
+                if (!raw) return '';
+                if (typeof raw === 'string') return raw;
+                if (typeof raw !== 'object') return String(raw);
+                if (key === 'resume_structure') {
+                    const checks = [raw.has_skills_section, raw.has_education_section, raw.has_projects_or_experience].filter(Boolean).length;
+                    return `${raw.word_count ?? 0} words · ${checks}/3 core sections · ${raw.has_email ? 'contact present' : 'missing contact'}`;
+                }
+                if (key === 'project_and_experience_relevance') {
+                    return `${raw.project_count ?? 0} projects · ${raw.internship_count ?? 0} internships · ${raw.work_experience_count ?? 0} roles · ${raw.metrics_count ?? 0} metrics`;
+                }
+                if (key === 'readability_and_formatting') {
+                    const weakLen = (raw.weak_verb_phrases || []).length;
+                    const repLen = (raw.repeated_content_flags || []).length;
+                    return `${raw.bullet_count ?? 0} bullets · ${weakLen} weak phrase${weakLen === 1 ? '' : 's'} · ${repLen} repeat${repLen === 1 ? '' : 's'}`;
+                }
+                return '';
+            };
+            const labels = [
+                { key: 'technical_skill_alignment', title: 'Technical skills' },
+                { key: 'job_description_relevance', title: 'JD relevance' },
+                { key: 'resume_structure', title: 'Structure' },
+                { key: 'project_and_experience_relevance', title: 'Projects & exp.' },
+                { key: 'readability_and_formatting', title: 'Readability' },
+            ];
+            const itemsHtml = labels
+                .filter(l => comps && comps[l.key])
+                .map(l => {
+                    const c = comps[l.key];
+                    const score = c.score ?? 0;
+                    const weightPct = c.weight !== undefined ? `${Math.round(Number(c.weight) * 100)}% weight` : (c.max_points ? `Max ${c.max_points} pts` : 'Scored');
+                    const ratio = Math.round(score);
+                    const detailStr = formatDetailText(l.key, c.detail);
+                    const detail = detailStr ? `<span class="method-comp-detail">${escapeHTML(detailStr)}</span>` : '';
+                    return `
+                        <div class="method-comp-item" title="${escapeHTML(detailStr)}">
+                            <span class="method-comp-label">${escapeHTML(l.title)}</span>
+                            <span class="method-comp-val tabular">${escapeHTML(ratio)}%</span>
+                            <span class="method-comp-meta">${escapeHTML(weightPct)}</span>
+                            ${detail}
+                        </div>
+                    `;
+                }).join('');
+            compEl.innerHTML = itemsHtml || '<span class="empty-inline">Detailed breakdown available for new scans.</span>';
+        }
+
+        const missingInfoEl = document.getElementById('methodologyMissingInfo');
+        if (missingInfoEl) {
+            const missingInfo = sb.important_missing_information || [];
+            if (missingInfo.length > 0) {
+                missingInfoEl.hidden = false;
+                missingInfoEl.innerHTML = `<strong>Important missing items:</strong> ${missingInfo.map(escapeHTML).join(' · ')}`;
+            } else {
+                missingInfoEl.hidden = true;
+            }
+        }
+
+        const formulasEl = document.getElementById('methodologyFormulas');
+        if (formulasEl) {
+            const jf = sm.job_compatibility_formula || 'Weighted sum of skill coverage (45%) + JD similarity (30%) + projects/exp (25%).';
+            const qf = sm.resume_quality_formula || 'Weighted sum of structure (35%) + readability/impact (35%) + skill evidence (30%).';
+            formulasEl.innerHTML = `
+                <div class="formula-box"><strong>Job compatibility formula:</strong><br>${escapeHTML(jf)}</div>
+                <div class="formula-box"><strong>Resume quality formula:</strong><br>${escapeHTML(qf)}</div>
+            `;
+        }
+
+        // Phase 4 Extracted Candidate Intelligence Card
+        const provEl = document.getElementById('intelProvenanceBadge');
+        if (provEl) {
+            const diag = candidate.extraction_diagnostics || {};
+            const fmt = (diag.format || 'text').toUpperCase();
+            const pgText = diag.page_count ? ` · ${diag.page_count} page${diag.page_count > 1 ? 's' : ''}` : '';
+            const colText = diag.multi_column_detected ? ' · Multi-column ordered' : '';
+            provEl.textContent = `${fmt}${pgText}${colText}`;
+        }
+
+        const eduEl = document.getElementById('intelEducationBody');
+        if (eduEl) {
+            const ed = candidate.education || {};
+            if (ed.has_education || candidate.degree || candidate.college || candidate.graduation_year) {
+                const parts = [];
+                if (candidate.degree) parts.push(`<div><strong>Degree:</strong> ${escapeHTML(candidate.degree)}</div>`);
+                if (candidate.college) parts.push(`<div><strong>Institution:</strong> ${escapeHTML(candidate.college)}</div>`);
+                if (candidate.graduation_year) parts.push(`<div><strong>Graduation batch:</strong> ${escapeHTML(candidate.graduation_year)}</div>`);
+                eduEl.innerHTML = parts.length ? parts.join('') : '<span>Education section detected.</span>';
+            } else {
+                eduEl.innerHTML = '<span class="empty-inline">No formal education block detected.</span>';
+            }
+        }
+
+        const secEl = document.getElementById('intelSectionsBody');
+        if (secEl) {
+            const detected = candidate.sections_detected || [];
+            const missingSecs = candidate.missing_sections || [];
+            const detHtml = detected.map(s => `<span class="skill-chip skill-chip-matched">${escapeHTML(s)}</span>`).join('');
+            const misHtml = missingSecs.map(s => `<span class="skill-chip skill-chip-gap">Missing: ${escapeHTML(s)}</span>`).join('');
+            secEl.innerHTML = (detHtml + misHtml) || '<span class="empty-inline">Standard section headings not detected.</span>';
+        }
+
+        const expEl = document.getElementById('intelExperienceBody');
+        if (expEl) {
+            const projs = candidate.projects || [];
+            const interns = candidate.internship_experience || [];
+            const work = candidate.work_experience || [];
+            const lines = [
+                `<div><strong>Internships:</strong> ${interns.length}${interns[0]?.title ? ' — ' + escapeHTML(interns[0].title) : ''}</div>`,
+                `<div><strong>Work experience entries:</strong> ${work.length}${work[0]?.title ? ' — ' + escapeHTML(work[0].title) : ''}</div>`,
+                `<div><strong>Projects detected:</strong> ${projs.length}${projs[0]?.title ? ' — ' + escapeHTML(projs[0].title) : ''}</div>`,
+            ];
+            expEl.innerHTML = lines.join('');
+        }
+
+        const certEl = document.getElementById('intelCertsBody');
+        if (certEl) {
+            const certs = candidate.certifications || [];
+            certEl.innerHTML = certs.length > 0
+                ? certs.slice(0, 5).map(c => `<div>• ${escapeHTML(c)}</div>`).join('')
+                : '<span class="empty-inline">No certifications detected.</span>';
+        }
+
+        const catEl = document.getElementById('intelCategorizedSkills');
+        if (catEl) {
+            const cats = candidate.skill_categories || {};
+            const entries = Object.entries(cats).filter(([, arr]) => Array.isArray(arr) && arr.length > 0);
+            if (entries.length === 0) {
+                catEl.innerHTML = '<span class="empty-inline">No categorized skills extracted yet.</span>';
+            } else {
+                catEl.innerHTML = entries.map(([catName, skArr]) => `
+                    <div class="intel-cat-card">
+                        <div class="intel-cat-title">${escapeHTML(catName)}</div>
+                        <div class="skills-container">${skArr.map(s => `<span class="skill-chip">${escapeHTML(s)}</span>`).join('')}</div>
+                    </div>
+                `).join('');
+            }
+        }
 
         const gap = data.skill_gap || {};
         renderSkillList('acquiredCoreSkills', gap.acquired_core || [], 'skill-chip skill-chip-matched', 'No target core skills matched yet.');
@@ -1322,7 +1611,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <span class="opp-meta-item tabular">${escapeHTML(opp.compensation_text || 'Compensation not disclosed')}</span>
                     <span class="opp-meta-item tabular">${escapeHTML(formatFreshness(opp.posted_at))}</span>
                     ${opp.deadline ? `<span class="opp-meta-item tabular">Deadline: ${escapeHTML(opp.deadline)}</span>` : ''}
-                    ${opp.verification_status === 'stale' ? '<span class="urgency-badge urgency-warning">Unverified &gt;7d</span>' : ''}
+                    ${renderVerificationBadge(opp)}
                 </div>
 
                 ${skillsHtml ? `<div class="opp-skills-row">${skillsHtml}</div>` : ''}
@@ -1440,6 +1729,7 @@ document.addEventListener('DOMContentLoaded', () => {
         pullSidebarToState();
         syncQuickChips();
         filterSidebar?.classList.remove('drawer-open');
+        document.getElementById('mobileFilterToggleBtn')?.setAttribute('aria-expanded', 'false');
         loadExploreOpportunities();
     });
 
@@ -1447,11 +1737,13 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('clearAllFiltersBtn')?.addEventListener('click', clearAllExploreFilters);
     document.getElementById('exploreRetryBtn')?.addEventListener('click', loadExploreOpportunities);
 
-    document.getElementById('mobileFilterToggleBtn')?.addEventListener('click', () => {
+    document.getElementById('mobileFilterToggleBtn')?.addEventListener('click', (e) => {
         filterSidebar?.classList.add('drawer-open');
+        e.currentTarget.setAttribute('aria-expanded', 'true');
     });
     document.getElementById('closeFilterDrawerBtn')?.addEventListener('click', () => {
         filterSidebar?.classList.remove('drawer-open');
+        document.getElementById('mobileFilterToggleBtn')?.setAttribute('aria-expanded', 'false');
     });
 
     document.getElementById('prevPageBtn')?.addEventListener('click', () => {
@@ -1483,7 +1775,10 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             sec.hidden = false;
             if (disc) disc.textContent = data.disclaimer || '';
-            grid.innerHTML = recs.slice(0, 4).map(r => `
+            grid.innerHTML = recs.slice(0, 4).map(r => {
+                const matched = (r.matching_skills || []).slice(0, 3).map(s => `<span class="skill-chip skill-chip-matched">${escapeHTML(s)}</span>`).join('');
+                const missingReq = (r.missing_required_skills || []).slice(0, 2).map(s => `<span class="skill-chip skill-chip-gap">Missing: ${escapeHTML(s)}</span>`).join('');
+                return `
                 <article class="recommended-card">
                     <div>
                         <div class="recommended-head">
@@ -1491,18 +1786,22 @@ document.addEventListener('DOMContentLoaded', () => {
                                 <div class="recommended-title rec-open-title" data-id="${escapeHTML(r.id)}">${escapeHTML(r.title)}</div>
                                 <div class="recommended-company">${escapeHTML(r.company_name)} · ${escapeHTML(r.employment_type)} · ${escapeHTML(r.work_mode)}</div>
                             </div>
-                            <span class="match-badge">Est. ${escapeHTML(r.match_score)}%</span>
+                            <div class="recommended-badges-row">
+                                ${renderEligibilityBadge(r)}
+                                <span class="match-badge">Est. ${escapeHTML(r.match_score)}%</span>
+                            </div>
                         </div>
+                        ${(matched || missingReq) ? `<div class="recommended-skills-strip">${matched}${missingReq}</div>` : ''}
                         <ul class="recommended-reasons mt-12">
-                            ${(r.match_reasons || []).map(reason => `<li>${escapeHTML(reason)}</li>`).join('')}
+                            ${(r.match_reasons || []).slice(0, 3).map(reason => `<li>${escapeHTML(reason)}</li>`).join('')}
                         </ul>
                     </div>
                     <div class="recommended-actions">
                         <button type="button" class="btn-ghost btn-sm rec-view-btn" data-id="${escapeHTML(r.id)}">Details</button>
                         <button type="button" class="btn-secondary btn-sm rec-save-btn" data-id="${escapeHTML(r.id)}" data-opp-save-id="${escapeHTML(r.id)}" ${savedOpportunityIds.has(Number(r.id)) ? 'disabled' : ''}>${savedOpportunityIds.has(Number(r.id)) ? 'Saved' : 'Save'}</button>
                     </div>
-                </article>
-            `).join('');
+                </article>`;
+            }).join('');
 
             grid.querySelectorAll('.rec-view-btn, .rec-open-title').forEach(b => b.addEventListener('click', () => openOpportunityDetail(Number(b.dataset.id))));
             grid.querySelectorAll('.rec-save-btn').forEach(b => {
@@ -1548,8 +1847,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     <span class="badge badge-type">${escapeHTML(opp.employment_type)}</span>
                     <span class="badge">${escapeHTML(opp.work_mode)}</span>
                     <span class="badge">${escapeHTML(opp.domain)}</span>
+                    ${renderVerificationBadge(opp)}
                     <span class="skill-chip">Experience: ${escapeHTML(opp.experience_required)}</span>
                     <span class="skill-chip tabular">Compensation: ${escapeHTML(opp.compensation_text || 'Not disclosed')}</span>
+                    ${(opp.graduation_years || []).length > 0 ? `<span class="skill-chip tabular">Batch: ${escapeHTML(opp.graduation_years.join(', '))}</span>` : ''}
                 </div>
 
                 <div class="opp-detail-meta-grid tabular">
@@ -2370,7 +2671,10 @@ document.addEventListener('DOMContentLoaded', () => {
         else if (!syncStatusModal.hidden) syncStatusModal.hidden = true;
         else if (!applicationModal.hidden) applicationModal.hidden = true;
         else if (!deleteConfirmModal.hidden) deleteConfirmModal.hidden = true;
-        else if (filterSidebar?.classList.contains('drawer-open')) filterSidebar.classList.remove('drawer-open');
+        else if (filterSidebar?.classList.contains('drawer-open')) {
+            filterSidebar.classList.remove('drawer-open');
+            document.getElementById('mobileFilterToggleBtn')?.setAttribute('aria-expanded', 'false');
+        }
         else if (appSidebar?.classList.contains('open')) setSidebarOpen(false);
         else if (chatBox.classList.contains('open')) setChatOpen(false);
     });

@@ -602,11 +602,17 @@ class CareerCompassFullTestSuite(unittest.TestCase):
         html = self.client.get("/").data.decode("utf-8")
         for panel_id in ("panel-dashboard", "panel-analyzer", "panel-explore", "panel-applications", "panel-analytics", "panel-profile"):
             self.assertIn(f'id="{panel_id}"', html)
+        for p6_id in ("mainContent", "ovCompletenessCard", "scoreMethodologyBox", "candidateIntelCard", "profCompletenessWrap"):
+            self.assertIn(f'id="{p6_id}"', html)
+        self.assertIn('class="skip-link"', html)
         self.assertNotIn("fa-brain-circuit", html)
         self.assertNotIn("fa-file-check", html)
         with self.client.get("/static/css/style.css") as css_resp:
-            self.assertIn("[hidden]", css_resp.data.decode("utf-8"))
+            css_text = css_resp.data.decode("utf-8")
+            self.assertIn("[hidden]", css_text)
+            self.assertIn(":focus-visible", css_text)
         self.assertNotIn("onclick=", html)
+        self.assertNotIn("<script>", html)
 
     def test_13_security_hardening_rbac_csrf_idor_ssrf(self):
         # 1. Security headers & CSP without unsafe-inline script execution
