@@ -394,7 +394,17 @@ class CareerCompassFullTestSuite(unittest.TestCase):
         res_ext = sync_service.sync_source("internshala")
         self.assertEqual(res_ext["status"], "external_only")
 
-        status_resp = self.client.get("/api/opportunities/sync/status")
+        # Check admin route RBAC on sync/status: anonymous -> 401, non-admin -> 403, admin -> 200
+        self.assertEqual(self.client.get("/api/opportunities/sync/status").status_code, 401)
+        std_client = app.test_client()
+        self._register_and_login(std_client, "stdsync@example.com", "Regular User")
+        self.assertEqual(std_client.get("/api/opportunities/sync/status").status_code, 403)
+        self.assertEqual(std_client.post("/api/opportunities/sync").status_code, 403)
+
+        admin_client = app.test_client()
+        admin_user = self._register_and_login(admin_client, "adminsync@example.com", "Admin User")
+        database.set_user_role(admin_user["id"], "admin")
+        status_resp = admin_client.get("/api/opportunities/sync/status")
         self.assertEqual(status_resp.status_code, 200)
         logs = json.loads(status_resp.data)["recent_logs"]
         self.assertTrue(any(l["source_id"] == "arbeitnow" and l["status"] == "failed" for l in logs))
@@ -596,6 +606,231 @@ class CareerCompassFullTestSuite(unittest.TestCase):
         self.assertNotIn("fa-file-check", html)
         with self.client.get("/static/css/style.css") as css_resp:
             self.assertIn("[hidden]", css_resp.data.decode("utf-8"))
+        self.assertNotIn("onclick=", html)
+
+    def test_13_security_hardening_rbac_csrf_idor_ssrf(self):
+        # 1. Security headers & CSP without unsafe-inline script execution
+        root_resp = self.client.get("/")
+        self.assertEqual(root_resp.status_code, 200)
+        csp = root_resp.headers.get("Content-Security-Policy", "")
+        self.assertIn("script-src 'self'", csp)
+        self.assertNotIn("script-src 'self' 'unsafe-inline'", csp)
+        self.assertEqual(root_resp.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(root_resp.headers.get("X-Frame-Options"), "SAMEORIGIN")
+        self.assertEqual(root_resp.headers.get("Cross-Origin-Opener-Policy"), "same-origin")
+        me_resp = self.client.get("/api/auth/me")
+        self.assertIn("no-store", me_resp.headers.get("Cache-Control", ""))
+
+        # 2. Weak passwords rejected & role mass-assignment prevented on registration
+        weak_resp = self.client.post("/api/auth/register", json={
+            "email": "weak@example.com", "full_name": "Weak User", "password": "alllowercase"
+        })
+        self.assertEqual(weak_resp.status_code, 400)
+
+        c_user = app.test_client()
+        reg_resp = c_user.post("/api/auth/register", json={
+            "email": "privesc@example.com",
+            "full_name": "Priv Esc",
+            "password": "Password123!",
+            "role": "admin",
+        })
+        self.assertEqual(reg_resp.status_code, 201)
+        user_obj = json.loads(reg_resp.data)["user"]
+        self.assertEqual(user_obj["role"], "user")
+        stored_row = database.get_user_by_email("privesc@example.com")
+        self.assertTrue(stored_row["password_hash"].startswith("scrypt:"))
+
+        # Standard user cannot access admin sync or audit log routes (403)
+        self.assertEqual(c_user.get("/api/admin/audit-logs").status_code, 403)
+        self.assertEqual(c_user.post("/api/opportunities/sync/remotive").status_code, 403)
+
+        # Admin user can inspect audit logs
+        c_admin = app.test_client()
+        admin_u = self._register_and_login(c_admin, "secadmin@example.com", "Sec Admin")
+        database.set_user_role(admin_u["id"], "admin")
+        audit_resp = c_admin.get("/api/admin/audit-logs")
+        self.assertEqual(audit_resp.status_code, 200)
+        self.assertIn("audit_logs", json.loads(audit_resp.data))
+
+        # 3. Scan IDOR isolation between users & anonymous sessions
+        scan_resp = c_user.post("/api/analyze", data={
+            "target_role": "Data Engineer",
+            "resume_text": "Priv Esc\npriv@example.com\nPython SQL Spark Airflow Snowflake PostgreSQL Docker Kubernetes",
+        })
+        self.assertEqual(scan_resp.status_code, 200)
+        scan_id = json.loads(scan_resp.data)["scan_id"]
+
+        self.assertEqual(c_admin.get(f"/api/history/{scan_id}").status_code, 404)
+        self.assertEqual(c_admin.delete(f"/api/history/{scan_id}").status_code, 404)
+        anon_client = app.test_client()
+        self.assertEqual(anon_client.get(f"/api/history/{scan_id}").status_code, 404)
+        self.assertEqual(json.loads(anon_client.get("/api/history").data)["scans"], [])
+
+        # 4. Cross-origin POST & CSRF protection when enforced
+        bad_origin_resp = c_user.post(
+            "/api/applications",
+            headers={"Origin": "https://evil.example.net"},
+            json={"company": "Evil", "position": "Dev"},
+        )
+        self.assertEqual(bad_origin_resp.status_code, 403)
+
+        old_csrf = app.config.get("CSRF_ENABLED")
+        app.config["CSRF_ENABLED"] = True
+        try:
+            csrf_fail = c_user.post("/api/applications", json={"company": "Acme", "position": "Intern"})
+            self.assertEqual(csrf_fail.status_code, 403)
+            tok = json.loads(c_user.get("/api/auth/csrf").data)["csrf_token"]
+            csrf_ok = c_user.post(
+                "/api/applications",
+                headers={"X-CSRF-Token": tok},
+                json={"company": "Acme", "position": "Intern"},
+            )
+            self.assertEqual(csrf_ok.status_code, 201)
+        finally:
+            if old_csrf is None:
+                app.config.pop("CSRF_ENABLED", None)
+            else:
+                app.config["CSRF_ENABLED"] = old_csrf
+
+        # 5. SSRF protection & API key error sanitization
+        self.assertFalse(auth.is_safe_external_fetch_url("http://127.0.0.1:8080/feed.xml"))
+        self.assertFalse(auth.is_safe_external_fetch_url("http://169.254.169.254/latest/meta-data/"))
+        self.assertFalse(auth.is_safe_external_fetch_url("http://10.0.0.1/internal"))
+        sanitized = sync_service._sanitize_error_text(
+            "Error calling https://api.adzuna.com/v1/api/jobs/in/search/1?app_id=SECRETID&app_key=SECRETKEY"
+        )
+        self.assertNotIn("SECRETID", sanitized)
+        self.assertNotIn("SECRETKEY", sanitized)
+
+        # 6. File signature / upload validation
+        spoof_pdf = self.client.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"<script>alert(1)</script>"), "xss.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(spoof_pdf.status_code, 400)
+        spoof_docx = self.client.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"not-a-zip"), "evil.docx")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(spoof_docx.status_code, 400)
+        bin_txt = self.client.post(
+            "/api/analyze",
+            data={"target_role": "Data Engineer", "resume_file": (io.BytesIO(b"\x7fELF\x00\x00binary"), "bin.txt")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(bin_txt.status_code, 400)
+
+    def test_14_phase1_scan_privacy_and_isolation(self):
+        resume_a = (
+            "Anon Alpha\nanon.alpha@example.com | +91 9876543211\n"
+            "SKILLS: Python, SQL, Spark, Airflow, Snowflake, Docker, PostgreSQL\n"
+            "• Built data pipelines processing 50k records/day."
+        )
+        resume_b = (
+            "Anon Beta\nanon.beta@example.com | +91 9123456789\n"
+            "SKILLS: React, Node.js, TypeScript, Express, MongoDB, PostgreSQL\n"
+            "• Engineered REST APIs with 99.9% uptime."
+        )
+
+        # Insert a legacy unscoped scan (user_id=NULL, session_token=NULL) to verify nobody can view/delete it
+        legacy_scan_id = database.save_scan(
+            user_name="Legacy Candidate",
+            target_role="Data Engineer",
+            ats_score=61.0,
+            readiness_score=64.0,
+            details={"filename": "legacy.pdf", "skills": ["python", "sql"], "analysis_result": {"ats_score": 61.0}},
+            user_id=None,
+            session_token=None,
+        )
+
+        anon_a = app.test_client()
+        anon_b = app.test_client()
+
+        resp_a = anon_a.post("/api/analyze", data={"target_role": "Data Engineer", "resume_text": resume_a})
+        resp_b = anon_b.post("/api/analyze", data={"target_role": "Full Stack Developer", "resume_text": resume_b})
+        self.assertEqual(resp_a.status_code, 200)
+        self.assertEqual(resp_b.status_code, 200)
+        scan_a_id = json.loads(resp_a.data)["scan_id"]
+        scan_b_id = json.loads(resp_b.data)["scan_id"]
+
+        # Anonymous user A CANNOT access anonymous user B's scan or legacy unscoped scan
+        self.assertEqual(anon_a.get(f"/api/history/{scan_b_id}").status_code, 404)
+        self.assertEqual(anon_a.get(f"/api/history/{legacy_scan_id}").status_code, 404)
+        hist_a_ids = [s["id"] for s in json.loads(anon_a.get("/api/history").data)["scans"]]
+        self.assertIn(scan_a_id, hist_a_ids)
+        self.assertNotIn(scan_b_id, hist_a_ids)
+        self.assertNotIn(legacy_scan_id, hist_a_ids)
+
+        # Anonymous user A CANNOT delete anonymous user B's scan or legacy scan
+        self.assertEqual(anon_a.delete(f"/api/history/{scan_b_id}").status_code, 404)
+        self.assertEqual(anon_a.delete(f"/api/history/{legacy_scan_id}").status_code, 404)
+        # Anonymous user B still retains access to their own scan
+        self.assertEqual(anon_b.get(f"/api/history/{scan_b_id}").status_code, 200)
+
+        # Authenticated user X CANNOT access/delete anonymous user B's scan or legacy unscoped scan
+        auth_x = app.test_client()
+        auth_y = app.test_client()
+        self._register_and_login(auth_x, "phase1_x@example.com", "User X")
+        self._register_and_login(auth_y, "phase1_y@example.com", "User Y")
+
+        self.assertEqual(auth_x.get(f"/api/history/{scan_b_id}").status_code, 404)
+        self.assertEqual(auth_x.delete(f"/api/history/{scan_b_id}").status_code, 404)
+        self.assertEqual(auth_x.get(f"/api/history/{legacy_scan_id}").status_code, 404)
+        self.assertEqual(auth_x.delete(f"/api/history/{legacy_scan_id}").status_code, 404)
+        self.assertEqual(json.loads(auth_x.get("/api/history").data)["scans"], [])
+
+        # Authenticated user X creates own scan -> X can access/delete it, Y cannot access/delete it
+        own_resp = auth_x.post("/api/analyze", data={"target_role": "Data Engineer", "resume_text": resume_a})
+        self.assertEqual(own_resp.status_code, 200)
+        own_scan_id = json.loads(own_resp.data)["scan_id"]
+
+        own_detail = auth_x.get(f"/api/history/{own_scan_id}")
+        self.assertEqual(own_detail.status_code, 200)
+        self.assertTrue(json.loads(own_detail.data)["scan"]["has_full_report"])
+        self.assertEqual(auth_y.get(f"/api/history/{own_scan_id}").status_code, 404)
+        self.assertEqual(auth_y.delete(f"/api/history/{own_scan_id}").status_code, 404)
+
+        # Ownership tokens must NEVER leak in API responses or DAL dicts, and DB stores hashed token only
+        raw_texts = [
+            resp_a.data.decode("utf-8"),
+            anon_a.get("/api/history").data.decode("utf-8"),
+            anon_a.get(f"/api/history/{scan_a_id}").data.decode("utf-8"),
+            anon_a.get("/api/auth/me").data.decode("utf-8"),
+            anon_a.get("/api/opportunities/recommended").data.decode("utf-8"),
+        ]
+        for body in raw_texts:
+            self.assertNotIn("session_token", body)
+            self.assertNotIn("guest_token", body)
+        with anon_a.session_transaction() as sess:
+            raw_guest_tok = sess.get("guest_token")
+            self.assertTrue(raw_guest_tok and len(raw_guest_tok) >= 32)
+            for body in raw_texts:
+                self.assertNotIn(raw_guest_tok, body)
+        conn = database.get_db()
+        db_row = conn.execute("SELECT user_id, session_token FROM scans WHERE id = ?", (scan_a_id,)).fetchone()
+        conn.close()
+        self.assertIsNone(db_row["user_id"])
+        self.assertNotEqual(db_row["session_token"], raw_guest_tok)
+        self.assertEqual(len(db_row["session_token"]), 64)  # SHA-256 hex digest
+        self.assertNotIn("session_token", database.get_scan_by_id(own_scan_id, user_id=database.get_user_by_email("phase1_x@example.com")["id"]))
+
+        # Same-session anonymous scan claim on login clears DB session_token and blocks subsequent guest access after logout
+        self._register_and_login(anon_a, "claimed@example.com", "Claimed User")
+        claimed_hist_ids = [s["id"] for s in json.loads(anon_a.get("/api/history").data)["scans"]]
+        self.assertIn(scan_a_id, claimed_hist_ids)
+        conn = database.get_db()
+        claimed_row = conn.execute("SELECT user_id, session_token FROM scans WHERE id = ?", (scan_a_id,)).fetchone()
+        conn.close()
+        self.assertIsNotNone(claimed_row["user_id"])
+        self.assertIsNone(claimed_row["session_token"])
+        anon_a.post("/api/auth/logout")
+        self.assertEqual(anon_a.get(f"/api/history/{scan_a_id}").status_code, 404)
+
+        # Authenticated user X can delete own scan cleanly
+        self.assertEqual(auth_x.delete(f"/api/history/{own_scan_id}").status_code, 200)
+        self.assertEqual(auth_x.get(f"/api/history/{own_scan_id}").status_code, 404)
 
 
 if __name__ == "__main__":

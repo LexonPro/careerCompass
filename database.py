@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 import sqlite3
@@ -50,6 +51,7 @@ def get_db():
     conn = sqlite3.connect(db_path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 10000")
     return conn
 
 
@@ -207,24 +209,43 @@ def init_db():
     conn.commit()
     migrations.run_migrations(conn)
     conn.close()
+    try:
+        db_path = os.environ.get("CAREER_COMPASS_DB", DB_PATH)
+        if os.path.exists(db_path):
+            os.chmod(db_path, 0o600)
+    except Exception:
+        pass
 
 
 # ==========================================
 # USER & PROFILE DATA ACCESS
 # ==========================================
 
-def create_user(email: str, full_name: str, password_hash: str) -> int:
+def create_user(email: str, full_name: str, password_hash: str, role: str = "user") -> int:
+    safe_role = role if role in ("user", "admin") else "user"
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO users (email, full_name, password_hash) VALUES (?, ?, ?)",
-        (email.strip().lower(), full_name.strip(), password_hash),
+        "INSERT INTO users (email, full_name, password_hash, role) VALUES (?, ?, ?, ?)",
+        (email.strip().lower(), full_name.strip(), password_hash, safe_role),
     )
     user_id = cursor.lastrowid
     cursor.execute("INSERT INTO user_profiles (user_id) VALUES (?)", (user_id,))
     conn.commit()
     conn.close()
     return user_id
+
+
+def set_user_role(user_id: int, role: str) -> bool:
+    if role not in ("user", "admin"):
+        raise ValueError("Invalid role")
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET role = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (role, user_id))
+    conn.commit()
+    updated = cursor.rowcount > 0
+    conn.close()
+    return updated
 
 
 def get_user_by_email(email: str):
@@ -239,7 +260,7 @@ def get_user_by_email(email: str):
 def get_user_by_id(user_id: int):
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, email, full_name, is_active, created_at FROM users WHERE id = ?", (user_id,))
+    cursor.execute("SELECT id, email, full_name, role, is_active, created_at FROM users WHERE id = ?", (user_id,))
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
@@ -342,31 +363,62 @@ def sync_resume_skills_to_profile(user_id: int, skills: list, target_role: str =
 # RESUME SCANS & ROLE TAXONOMY
 # ==========================================
 
-def save_scan(user_name, target_role, ats_score, readiness_score, details, user_id=None):
+def _hash_guest_token(session_token: str | None) -> str | None:
+    """Normalizes and hashes an opaque session guest token before DB storage or lookup."""
+    if not isinstance(session_token, str):
+        return None
+    cleaned = session_token.strip()
+    if len(cleaned) < 16:
+        return None
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+
+
+def save_scan(user_name, target_role, ats_score, readiness_score, details, user_id=None, session_token=None):
+    token_hash = None if user_id is not None else _hash_guest_token(session_token)
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
-    INSERT INTO scans (user_name, target_role, ats_score, readiness_score, details_json, user_id)
-    VALUES (?, ?, ?, ?, ?, ?)
-    """, (user_name, target_role, ats_score, readiness_score, json.dumps(details), user_id))
+    INSERT INTO scans (user_name, target_role, ats_score, readiness_score, details_json, user_id, session_token)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (user_name, target_role, ats_score, readiness_score, json.dumps(details), user_id, token_hash))
     conn.commit()
     scan_id = cursor.lastrowid
     conn.close()
     return scan_id
 
 
-def get_recent_scans(limit=10, user_id=None):
+def claim_guest_scans(session_token: str, user_id: int):
+    """Attaches scans created earlier in the same anonymous browser session to the logged-in user and clears guest token."""
+    token_hash = _hash_guest_token(session_token)
+    if not token_hash or not user_id:
+        return
+    conn = get_db()
+    conn.execute(
+        "UPDATE scans SET user_id = ?, session_token = NULL WHERE user_id IS NULL AND session_token = ?",
+        (user_id, token_hash),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_recent_scans(limit=10, user_id=None, session_token=None):
     conn = get_db()
     cursor = conn.cursor()
     if user_id is not None:
         cursor.execute(
-            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json, user_id FROM scans WHERE user_id = ? OR user_id IS NULL ORDER BY id DESC LIMIT ?",
+            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json "
+            "FROM scans WHERE user_id = ? ORDER BY id DESC LIMIT ?",
             (user_id, limit),
         )
     else:
+        token_hash = _hash_guest_token(session_token)
+        if not token_hash:
+            conn.close()
+            return []
         cursor.execute(
-            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json, user_id FROM scans WHERE user_id IS NULL ORDER BY id DESC LIMIT ?",
-            (limit,),
+            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json "
+            "FROM scans WHERE user_id IS NULL AND session_token = ? ORDER BY id DESC LIMIT ?",
+            (token_hash, limit),
         )
     rows = cursor.fetchall()
     conn.close()
@@ -391,13 +443,25 @@ def get_recent_scans(limit=10, user_id=None):
     return scans
 
 
-def get_scan_by_id(scan_id: int, user_id=None):
+def get_scan_by_id(scan_id: int, user_id=None, session_token=None):
     conn = get_db()
     cursor = conn.cursor()
     if user_id is not None:
-        cursor.execute("SELECT * FROM scans WHERE id = ? AND (user_id = ? OR user_id IS NULL)", (scan_id, user_id))
+        cursor.execute(
+            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json "
+            "FROM scans WHERE id = ? AND user_id = ?",
+            (scan_id, user_id),
+        )
     else:
-        cursor.execute("SELECT * FROM scans WHERE id = ? AND user_id IS NULL", (scan_id,))
+        token_hash = _hash_guest_token(session_token)
+        if not token_hash:
+            conn.close()
+            return None
+        cursor.execute(
+            "SELECT id, user_name, target_role, ats_score, readiness_score, timestamp, details_json "
+            "FROM scans WHERE id = ? AND user_id IS NULL AND session_token = ?",
+            (scan_id, token_hash),
+        )
     row = cursor.fetchone()
     conn.close()
     if not row:
@@ -410,13 +474,17 @@ def get_scan_by_id(scan_id: int, user_id=None):
     return res
 
 
-def delete_scan(scan_id: int, user_id=None) -> bool:
+def delete_scan(scan_id: int, user_id=None, session_token=None) -> bool:
     conn = get_db()
     cursor = conn.cursor()
     if user_id is not None:
-        cursor.execute("DELETE FROM scans WHERE id = ? AND (user_id = ? OR user_id IS NULL)", (scan_id, user_id))
+        cursor.execute("DELETE FROM scans WHERE id = ? AND user_id = ?", (scan_id, user_id))
     else:
-        cursor.execute("DELETE FROM scans WHERE id = ? AND user_id IS NULL", (scan_id,))
+        token_hash = _hash_guest_token(session_token)
+        if not token_hash:
+            conn.close()
+            return False
+        cursor.execute("DELETE FROM scans WHERE id = ? AND user_id IS NULL AND session_token = ?", (scan_id, token_hash))
     conn.commit()
     deleted = cursor.rowcount > 0
     conn.close()
@@ -727,7 +795,7 @@ def get_discovered_opportunity_by_id(opp_id: int):
     return _row_to_opportunity_dict(row) if row else None
 
 
-def get_opportunity_sources():
+def get_opportunity_sources(include_sensitive: bool = False):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("""
@@ -748,27 +816,33 @@ def get_opportunity_sources():
     sources = []
     for r in rows:
         item = dict(r)
-        try:
-            item["requires_env_vars"] = json.loads(item.get("requires_env_vars") or "[]")
-        except Exception:
+        if include_sensitive:
+            try:
+                item["requires_env_vars"] = json.loads(item.get("requires_env_vars") or "[]")
+            except Exception:
+                item["requires_env_vars"] = []
+        else:
             item["requires_env_vars"] = []
+            item["last_error"] = None
         item["is_enabled"] = bool(item.get("is_enabled", 1))
         sources.append(item)
     return sources
 
 
-def get_sync_status():
-    sources = get_opportunity_sources()
+def get_sync_status(include_sensitive: bool = False):
+    sources = get_opportunity_sources(include_sensitive=include_sensitive)
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT l.*, s.name AS source_name
-        FROM sync_logs l
-        LEFT JOIN opportunity_sources s ON l.source_id = s.id
-        ORDER BY l.id DESC
-        LIMIT 30
-    """)
-    logs = [dict(r) for r in cursor.fetchall()]
+    logs = []
+    if include_sensitive:
+        cursor.execute("""
+            SELECT l.*, s.name AS source_name
+            FROM sync_logs l
+            LEFT JOIN opportunity_sources s ON l.source_id = s.id
+            ORDER BY l.id DESC
+            LIMIT 30
+        """)
+        logs = [dict(r) for r in cursor.fetchall()]
     cursor.execute("SELECT COUNT(*) FROM opportunities WHERE is_active = 1")
     active_total = cursor.fetchone()[0]
     conn.close()
@@ -777,6 +851,16 @@ def get_sync_status():
         "sources": sources,
         "recent_logs": logs,
     }
+
+
+def get_audit_logs(limit: int = 50):
+    safe_limit = min(max(int(limit or 50), 1), 200)
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, user_id, action, target_type, target_id, ip_address, details, created_at FROM audit_logs ORDER BY id DESC LIMIT ?", (safe_limit,))
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
 
 
 def report_opportunity(opp_id: int, user_id, reason: str, details: str = "") -> int:

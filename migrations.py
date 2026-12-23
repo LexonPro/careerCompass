@@ -658,9 +658,24 @@ def _migration_002_add_jobicy_himalayas(conn: sqlite3.Connection):
     """)
 
 
+def _migration_003_security_rbac_and_isolation(conn: sqlite3.Connection):
+    """Adds RBAC roles on users and session isolation tokens on guest resume scans."""
+    cursor = conn.cursor()
+
+    user_cols = _get_table_columns(cursor, "users")
+    if user_cols and "role" not in user_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+
+    scan_cols = _get_table_columns(cursor, "scans")
+    if scan_cols and "session_token" not in scan_cols:
+        cursor.execute("ALTER TABLE scans ADD COLUMN session_token TEXT")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_scans_user_session ON scans(user_id, session_token, id DESC)")
+
+
 MIGRATIONS = [
     (1, "001_discovery_and_applications", _migration_001_discovery_and_applications),
     (2, "002_add_jobicy_himalayas_update_themuse", _migration_002_add_jobicy_himalayas),
+    (3, "003_security_rbac_and_isolation", _migration_003_security_rbac_and_isolation),
 ]
 
 

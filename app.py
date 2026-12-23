@@ -1,5 +1,5 @@
 import csv
-from datetime import datetime
+from datetime import datetime, timedelta
 import io
 import os
 import re
@@ -15,11 +15,16 @@ import parser_engine
 import recommender
 import sync_service
 
+_BASE_DIR = os.path.dirname(__file__)
+auth.load_dotenv_if_present(_BASE_DIR)
+
 app = Flask(__name__, template_folder="templates", static_folder="static")
-app.secret_key = auth.get_or_create_secret_key(os.path.dirname(__file__))
+app.secret_key = auth.get_or_create_secret_key(_BASE_DIR)
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB upload limit
+app.config["SESSION_COOKIE_NAME"] = "cc_session"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(hours=24)
 if os.environ.get("CAREER_COMPASS_SECURE_COOKIES", "0") == "1":
     app.config["SESSION_COOKIE_SECURE"] = True
 
@@ -27,23 +32,110 @@ if os.environ.get("CAREER_COMPASS_SECURE_COOKIES", "0") == "1":
 database.init_db()
 
 
+def _get_allowed_origins() -> set[str]:
+    raw = os.environ.get("CAREER_COMPASS_ALLOWED_ORIGINS", "").strip()
+    origins = set()
+    for part in raw.split(","):
+        o = part.strip().rstrip("/")
+        if o and o != "*":
+            origins.add(o)
+    return origins
+
+
+def _get_current_guest_session_token():
+    tok = session.get("guest_token")
+    if isinstance(tok, str) and len(tok.strip()) >= 16:
+        return tok.strip()
+    return None
+
+
+def _get_or_create_guest_session_token() -> str:
+    tok = _get_current_guest_session_token()
+    if not tok:
+        import secrets
+        tok = secrets.token_urlsafe(32)
+        session["guest_token"] = tok
+    session.permanent = True
+    return tok
+
+
+@app.before_request
+def protect_origin_and_csrf():
+    if request.method in ("GET", "HEAD", "OPTIONS"):
+        return None
+
+    # Validate Origin / Referer on state-changing requests to block cross-site writes
+    origin = (request.headers.get("Origin") or "").strip().rstrip("/")
+    allowed = _get_allowed_origins()
+    self_origin = request.host_url.rstrip("/")
+    if origin:
+        if origin != self_origin and origin not in allowed:
+            database.log_audit_event(None, "blocked_cross_origin", "route", request.path, request.remote_addr)
+            return jsonify({"status": "error", "message": "Untrusted request origin."}), 403
+
+    csrf_enforced = app.config.get("CSRF_ENABLED", not app.testing)
+    if csrf_enforced and (session.get("user_id") or session.get("csrf_token")):
+        token = request.headers.get("X-CSRF-Token")
+        if not auth.validate_csrf_token(token):
+            database.log_audit_event(session.get("user_id"), "csrf_validation_failed", "route", request.path, request.remote_addr)
+            return jsonify({"status": "error", "message": "Missing or invalid CSRF token. Reload and try again."}), 403
+    return None
+
+
 @app.after_request
 def apply_security_and_cors_headers(response):
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "img-src 'self' https: data:; "
+        "connect-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'self'; "
+        "form-action 'self'",
+    )
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+    response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+    if os.environ.get("CAREER_COMPASS_SECURE_COOKIES", "0") == "1" or request.is_secure:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 
-    allowed_raw = os.environ.get("CAREER_COMPASS_ALLOWED_ORIGINS", "").strip()
-    origin = request.headers.get("Origin", "")
-    if allowed_raw and origin:
-        allowed_origins = {o.strip() for o in allowed_raw.split(",") if o.strip()}
-        if origin in allowed_origins:
-            response.headers["Access-Control-Allow-Origin"] = origin
-            response.headers["Access-Control-Allow-Credentials"] = "true"
-            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
-            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-            response.headers["Vary"] = "Origin"
+    sensitive_prefixes = (
+        "/api/auth", "/api/profile", "/api/applications", "/api/history",
+        "/api/admin", "/api/opportunities/sync",
+    )
+    if request.path.startswith(sensitive_prefixes):
+        response.headers["Cache-Control"] = "no-store, private"
+
+    allowed_origins = _get_allowed_origins()
+    origin = (request.headers.get("Origin") or "").strip().rstrip("/")
+    if allowed_origins and origin and origin in allowed_origins:
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-CSRF-Token"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+        response.headers["Vary"] = "Origin"
     return response
+
+
+@app.errorhandler(404)
+def handle_not_found(err):
+    if request.path.startswith("/api/"):
+        return jsonify({"status": "error", "message": "Endpoint not found."}), 404
+    return err
+
+
+@app.errorhandler(405)
+def handle_method_not_allowed(err):
+    if request.path.startswith("/api/"):
+        return jsonify({"status": "error", "message": "HTTP method not allowed."}), 405
+    return err
 
 
 @app.errorhandler(413)
@@ -51,9 +143,22 @@ def handle_file_too_large(_err):
     return jsonify({"status": "error", "message": "Uploaded file exceeds the 10MB size limit."}), 413
 
 
+@app.errorhandler(500)
+def handle_server_error(_err):
+    if request.path.startswith("/api/"):
+        return jsonify({"status": "error", "message": "Internal server error."}), 500
+    return "Internal server error.", 500
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    csrf_token = auth.get_or_create_csrf_token()
+    return render_template("index.html", csrf_token=csrf_token)
+
+
+@app.route("/api/auth/csrf", methods=["GET"])
+def get_csrf_token_route():
+    return jsonify({"status": "success", "csrf_token": auth.get_or_create_csrf_token()}), 200
 
 
 # ==========================================
@@ -79,14 +184,22 @@ def register():
     if database.get_user_by_email(email):
         return jsonify({"status": "error", "message": "An account with this email already exists."}), 409
 
-    user_id = database.create_user(email, full_name, auth.hash_password(password))
+    # Never honor client-supplied role fields; only operator env allowlist can grant admin
+    role = "admin" if email in auth.get_admin_email_allowlist() else "user"
+    guest_tok = _get_current_guest_session_token()
+    user_id = database.create_user(email, full_name, auth.hash_password(password), role=role)
+    if guest_tok:
+        database.claim_guest_scans(guest_tok, user_id)
+
     session.clear()
+    session.permanent = True
     session["user_id"] = user_id
+    csrf_token = auth.get_or_create_csrf_token()
     database.log_audit_event(user_id, "user_registered", "user", user_id, request.remote_addr)
 
     user = database.get_user_by_id(user_id)
     profile = database.get_user_profile(user_id)
-    return jsonify({"status": "success", "user": user, "profile": profile}), 201
+    return jsonify({"status": "success", "user": user, "profile": profile, "csrf_token": csrf_token}), 201
 
 
 @app.route("/api/auth/login", methods=["POST"])
@@ -103,20 +216,26 @@ def login():
         return jsonify({"status": "error", "message": "Email and password are required."}), 400
 
     user_row = database.get_user_by_email(email)
-    if not user_row or not auth.verify_password(user_row["password_hash"], password):
-        database.log_audit_event(None, "login_failed", "user", email, request.remote_addr)
+    if not auth.verify_password_constant_time(user_row, password):
+        database.log_audit_event(None, "login_failed", "user", email[:100], request.remote_addr)
         return jsonify({"status": "error", "message": "Invalid email or password."}), 401
 
     if not user_row.get("is_active", 1):
         return jsonify({"status": "error", "message": "This account is inactive."}), 403
 
+    guest_tok = _get_current_guest_session_token()
+    if guest_tok:
+        database.claim_guest_scans(guest_tok, user_row["id"])
+
     session.clear()
+    session.permanent = True
     session["user_id"] = user_row["id"]
+    csrf_token = auth.get_or_create_csrf_token()
     database.log_audit_event(user_row["id"], "login_success", "user", user_row["id"], request.remote_addr)
 
-    user = database.get_user_by_id(user_row["id"])
+    user = auth.get_current_user()
     profile = database.get_user_profile(user_row["id"])
-    return jsonify({"status": "success", "user": user, "profile": profile}), 200
+    return jsonify({"status": "success", "user": user, "profile": profile, "csrf_token": csrf_token}), 200
 
 
 @app.route("/api/auth/logout", methods=["POST"])
@@ -125,16 +244,18 @@ def logout():
     if user:
         database.log_audit_event(user["id"], "logout", "user", user["id"], request.remote_addr)
     session.clear()
-    return jsonify({"status": "success", "message": "Logged out successfully."}), 200
+    csrf_token = auth.get_or_create_csrf_token()
+    return jsonify({"status": "success", "message": "Logged out successfully.", "csrf_token": csrf_token}), 200
 
 
 @app.route("/api/auth/me", methods=["GET"])
 def auth_me():
+    csrf_token = auth.get_or_create_csrf_token()
     user = auth.get_current_user()
     if not user:
-        return jsonify({"status": "success", "authenticated": False, "user": None, "profile": None}), 200
+        return jsonify({"status": "success", "authenticated": False, "user": None, "profile": None, "csrf_token": csrf_token}), 200
     profile = database.get_user_profile(user["id"])
-    return jsonify({"status": "success", "authenticated": True, "user": user, "profile": profile}), 200
+    return jsonify({"status": "success", "authenticated": True, "user": user, "profile": profile, "csrf_token": csrf_token}), 200
 
 
 @app.route("/api/profile", methods=["GET"])
@@ -147,6 +268,7 @@ def get_profile():
 
 @app.route("/api/profile", methods=["PUT", "PATCH"])
 @auth.login_required
+@auth.rate_limit("profile_update", limit=30, window_seconds=60)
 def update_profile_route():
     user = auth.get_current_user()
     data = request.get_json(silent=True)
@@ -225,12 +347,13 @@ def get_roles():
 
 
 @app.route("/api/analyze", methods=["POST"])
+@auth.rate_limit("analyze_resume", limit=20, window_seconds=60)
 def analyze_resume():
     try:
-        user_name = request.form.get("user_name", "Student User").strip() or "Student User"
-        target_role = request.form.get("target_role", "Data Engineer").strip() or "Data Engineer"
-        custom_jd = request.form.get("custom_jd", "").strip()
-        raw_text_input = request.form.get("resume_text", "").strip()
+        user_name = re.sub(r"[\x00-\x1f\x7f]", "", request.form.get("user_name", "Student User")).strip()[:100] or "Student User"
+        target_role = re.sub(r"[\x00-\x1f\x7f]", "", request.form.get("target_role", "Data Engineer")).strip()[:100] or "Data Engineer"
+        custom_jd = request.form.get("custom_jd", "").strip()[:25000]
+        raw_text_input = request.form.get("resume_text", "").strip()[:100000]
 
         resume_text = ""
         filename = "pasted_resume.txt"
@@ -305,12 +428,13 @@ def analyze_resume():
 
         current_user = auth.get_current_user()
         uid = current_user["id"] if current_user else None
+        guest_tok = None if uid else _get_or_create_guest_session_token()
 
         # Sync parsed skills into authenticated user's recommendation profile
         if uid:
             database.sync_resume_skills_to_profile(uid, parsed_resume["skills"], target_role)
 
-        # 4. Save to Database
+        # 4. Save to Database (scoped by user_id or session guest_token)
         scan_id = database.save_scan(
             user_name=parsed_resume["candidate_name"],
             target_role=target_role,
@@ -328,14 +452,15 @@ def analyze_resume():
                 "analysis_result": response_data,
             },
             user_id=uid,
+            session_token=guest_tok,
         )
         response_data["scan_id"] = scan_id
 
         return jsonify(response_data)
 
     except Exception as e:
-        app.logger.error(f"Error analyzing resume: {e}", exc_info=True)
-        return jsonify({"status": "error", "message": f"Server processing error: {str(e)}"}), 500
+        app.logger.error("Error analyzing resume: %s", e, exc_info=True)
+        return jsonify({"status": "error", "message": "Unable to process resume at this time."}), 500
 
 
 @app.route("/api/chat", methods=["POST"])
@@ -350,10 +475,11 @@ def chat():
     if not isinstance(raw_query, str) or not raw_query.strip():
         return jsonify({"status": "error", "message": "Query cannot be empty."}), 400
 
-    user_query = raw_query.strip()
+    user_query = raw_query.strip()[:1000]
     target_role = data.get("target_role", "Data Engineer")
     if not isinstance(target_role, str) or not target_role.strip():
         target_role = "Data Engineer"
+    target_role = target_role.strip()[:100]
     ats_score = data.get("ats_score", None)
     missing_skills = data.get("missing_skills", [])
     if not isinstance(missing_skills, list):
@@ -369,16 +495,28 @@ def chat():
 
 
 @app.route("/api/history", methods=["GET"])
+@auth.rate_limit("history_read", limit=60, window_seconds=60)
 def history():
     user = auth.get_current_user()
-    scans = database.get_recent_scans(limit=15, user_id=user["id"] if user else None)
+    guest_tok = None if user else _get_current_guest_session_token()
+    scans = database.get_recent_scans(
+        limit=15,
+        user_id=user["id"] if user else None,
+        session_token=guest_tok,
+    )
     return jsonify({"status": "success", "scans": scans})
 
 
 @app.route("/api/history/<int:scan_id>", methods=["GET"])
+@auth.rate_limit("history_read", limit=60, window_seconds=60)
 def get_history_item(scan_id):
     user = auth.get_current_user()
-    scan = database.get_scan_by_id(scan_id, user_id=user["id"] if user else None)
+    guest_tok = None if user else _get_current_guest_session_token()
+    scan = database.get_scan_by_id(
+        scan_id,
+        user_id=user["id"] if user else None,
+        session_token=guest_tok,
+    )
     if not scan:
         return jsonify({"status": "error", "message": "Scan not found"}), 404
     details = scan.get("details") or {}
@@ -399,9 +537,15 @@ def get_history_item(scan_id):
 
 
 @app.route("/api/history/<int:scan_id>", methods=["DELETE"])
+@auth.rate_limit("history_delete", limit=30, window_seconds=60)
 def delete_history_item(scan_id):
     user = auth.get_current_user()
-    deleted = database.delete_scan(scan_id, user_id=user["id"] if user else None)
+    guest_tok = None if user else _get_current_guest_session_token()
+    deleted = database.delete_scan(
+        scan_id,
+        user_id=user["id"] if user else None,
+        session_token=guest_tok,
+    )
     if not deleted:
         return jsonify({"status": "error", "message": "Scan not found"}), 404
     return jsonify({"status": "success", "message": "Scan deleted successfully"}), 200
@@ -433,7 +577,8 @@ def _extract_multi_param(args, name: str) -> list[str]:
 def _parse_opportunity_filters(args):
     filters = {}
 
-    filters["search"] = (args.get("search") or "").strip()
+    raw_search = (args.get("search") or "").strip()[:120]
+    filters["search"] = " ".join(raw_search.split()[:8])
 
     emp_types = _extract_multi_param(args, "employment_type")
     for et in emp_types:
@@ -453,7 +598,7 @@ def _parse_opportunity_filters(args):
             return None, f"Invalid domain '{dom}'."
     filters["domain"] = domains
 
-    filters["location"] = _extract_multi_param(args, "location")
+    filters["location"] = [loc[:60] for loc in _extract_multi_param(args, "location")[:15]]
 
     experiences = _extract_multi_param(args, "experience")
     for ex in experiences:
@@ -514,6 +659,7 @@ def _parse_opportunity_filters(args):
 
 
 @app.route("/api/opportunities", methods=["GET"])
+@auth.rate_limit("opp_read", limit=120, window_seconds=60)
 def list_opportunities_route():
     filters, err = _parse_opportunity_filters(request.args)
     if err:
@@ -523,11 +669,13 @@ def list_opportunities_route():
 
 
 @app.route("/api/opportunities/search", methods=["GET"])
+@auth.rate_limit("opp_read", limit=120, window_seconds=60)
 def search_opportunities_route():
     return list_opportunities_route()
 
 
 @app.route("/api/opportunities/latest", methods=["GET"])
+@auth.rate_limit("opp_read", limit=120, window_seconds=60)
 def latest_opportunities_route():
     args = request.args.to_dict(flat=False)
     args["sort"] = ["latest"]
@@ -540,22 +688,28 @@ def latest_opportunities_route():
 
 
 @app.route("/api/opportunities/sources", methods=["GET"])
+@auth.rate_limit("opp_read", limit=120, window_seconds=60)
 def opportunity_sources_route():
-    sources = database.get_opportunity_sources()
-    return jsonify({"status": "success", "sources": sources}), 200
+    user = auth.get_current_user()
+    is_admin = bool(user and user.get("role") == "admin")
+    sources = database.get_opportunity_sources(include_sensitive=is_admin)
+    active_total = sum(s.get("active_count", 0) for s in sources)
+    return jsonify({"status": "success", "active_opportunities": active_total, "sources": sources}), 200
 
 
 @app.route("/api/opportunities/recommended", methods=["GET"])
+@auth.rate_limit("opp_read", limit=120, window_seconds=60)
 def recommended_opportunities_route():
     user = auth.get_current_user()
     if user:
         profile = database.get_user_profile(user["id"])
     else:
-        # Guest preview uses latest anonymous resume scan skills/role if available
-        scans = database.get_recent_scans(limit=1, user_id=None)
+        # Guest preview uses only the current session's own scans (never other visitors' scans)
+        guest_tok = _get_current_guest_session_token()
+        scans = database.get_recent_scans(limit=1, user_id=None, session_token=guest_tok)
         profile = {}
         if scans:
-            full_scan = database.get_scan_by_id(scans[0]["id"], user_id=None)
+            full_scan = database.get_scan_by_id(scans[0]["id"], user_id=None, session_token=guest_tok)
             details = (full_scan or {}).get("details") or {}
             profile = {
                 "resume_skills": details.get("skills") or ((details.get("analysis_result") or {}).get("candidate") or {}).get("skills") or [],
@@ -575,6 +729,8 @@ def get_discovered_opportunity_route(opp_id):
 
 
 @app.route("/api/opportunities/<int:opp_id>/report", methods=["POST"])
+@auth.login_required
+@auth.rate_limit("opp_report", limit=10, window_seconds=60)
 def report_opportunity_route(opp_id):
     opp = database.get_discovered_opportunity_by_id(opp_id)
     if not opp:
@@ -588,37 +744,50 @@ def report_opportunity_route(opp_id):
         return jsonify({"status": "error", "message": "Please provide a brief reason (1-150 chars)."}), 400
     details = (data.get("details") or "").strip()[:1000]
     user = auth.get_current_user()
-    report_id = database.report_opportunity(opp_id, user["id"] if user else None, reason, details)
+    report_id = database.report_opportunity(opp_id, user["id"], reason, details)
+    database.log_audit_event(user["id"], "opportunity_reported", "opportunity", opp_id, request.remote_addr)
     return jsonify({"status": "success", "report_id": report_id, "message": "Report submitted. Thank you for helping verify listings."}), 201
 
 
 @app.route("/api/opportunities/sync", methods=["POST"])
+@auth.admin_required
 @auth.rate_limit("opp_sync", limit=10, window_seconds=60)
 def sync_all_opportunities_route():
     user = auth.get_current_user()
     result = sync_service.sync_all_sources()
     if result.get("status") == "busy":
         return jsonify({"status": "error", "message": result["message"]}), 409
-    database.log_audit_event(user["id"] if user else None, "sync_all", "sync", "all", request.remote_addr)
+    database.log_audit_event(user["id"], "sync_all", "sync", "all", request.remote_addr)
     return jsonify({"status": "success", **result}), 200
 
 
 @app.route("/api/opportunities/sync/<source_id>", methods=["POST"])
+@auth.admin_required
 @auth.rate_limit("opp_sync_one", limit=20, window_seconds=60)
 def sync_single_opportunity_source_route(source_id):
+    if not re.match(r"^[a-z0-9_]{1,50}$", source_id or ""):
+        return jsonify({"status": "error", "message": "Invalid source ID format."}), 400
     user = auth.get_current_user()
     result = sync_service.sync_source(source_id)
     if result.get("status") == "not_found":
         return jsonify({"status": "error", "message": "Unknown source ID."}), 404
     opportunity_aggregator.refresh_freshness_and_expirations()
-    database.log_audit_event(user["id"] if user else None, "sync_source", "source", source_id, request.remote_addr)
+    database.log_audit_event(user["id"], "sync_source", "source", source_id, request.remote_addr)
     return jsonify({"status": "success", "result": result}), 200
 
 
 @app.route("/api/opportunities/sync/status", methods=["GET"])
+@auth.admin_required
 def sync_status_route():
-    status = database.get_sync_status()
+    status = database.get_sync_status(include_sensitive=True)
     return jsonify({"status": "success", **status}), 200
+
+
+@app.route("/api/admin/audit-logs", methods=["GET"])
+@auth.admin_required
+def admin_audit_logs_route():
+    logs = database.get_audit_logs(limit=100)
+    return jsonify({"status": "success", "audit_logs": logs}), 200
 
 
 # ==========================================
@@ -770,6 +939,7 @@ def _sanitize_csv_cell(value):
 
 @app.route("/api/applications", methods=["GET"])
 @auth.login_required
+@auth.rate_limit("apps_read", limit=120, window_seconds=60)
 def list_applications_route():
     user = auth.get_current_user()
     filters = {
@@ -785,6 +955,7 @@ def list_applications_route():
 
 @app.route("/api/applications", methods=["POST"])
 @auth.login_required
+@auth.rate_limit("apps_write", limit=60, window_seconds=60)
 def create_application_route():
     user = auth.get_current_user()
     data = request.get_json(silent=True)
@@ -814,6 +985,7 @@ def get_application_route(app_id):
 
 @app.route("/api/applications/<int:app_id>", methods=["PATCH", "PUT"])
 @auth.login_required
+@auth.rate_limit("apps_write", limit=60, window_seconds=60)
 def update_application_route(app_id):
     user = auth.get_current_user()
     existing = database.get_application_by_id(user["id"], app_id)
@@ -839,6 +1011,7 @@ def update_application_route(app_id):
 
 @app.route("/api/applications/<int:app_id>", methods=["DELETE"])
 @auth.login_required
+@auth.rate_limit("apps_write", limit=60, window_seconds=60)
 def delete_application_route(app_id):
     user = auth.get_current_user()
     deleted = database.delete_application(user["id"], app_id)
@@ -923,7 +1096,7 @@ def export_applications_csv():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    debug = os.environ.get("FLASK_DEBUG", "1") == "1"
+    debug = os.environ.get("FLASK_DEBUG", "0") == "1"
     if not debug or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
         sync_service.start_background_scheduler()
     print(f"Starting Career Compass Server on http://127.0.0.1:{port} ...")
